@@ -45,7 +45,26 @@ public class ProxyFactory {
     public static final String DESCRIPTION_ATTRIBUTE = "desc";
     private static ThreadLocal<DocumentBuilder> documentBuilder = ThreadLocal.withInitial(() -> {
         try {
-            return DocumentBuilderFactory.newDefaultInstance().newDocumentBuilder();
+            DocumentBuilder builder = DocumentBuilderFactory.newDefaultInstance().newDocumentBuilder();
+            // The default handler prints "[Fatal Error] ..." on stderr before the parse throws. Text that is
+            // not a proxy, such as a clipboard holding other text, is an ordinary case each caller handles
+            // from the exception, so the handler throws and prints nothing.
+            builder.setErrorHandler(new org.xml.sax.ErrorHandler() {
+                @Override
+                public void warning(org.xml.sax.SAXParseException exception) {
+                }
+
+                @Override
+                public void error(org.xml.sax.SAXParseException exception) throws org.xml.sax.SAXParseException {
+                    throw exception;
+                }
+
+                @Override
+                public void fatalError(org.xml.sax.SAXParseException exception) throws org.xml.sax.SAXParseException {
+                    throw exception;
+                }
+            });
+            return builder;
         } catch (ParserConfigurationException e) {
             throw new RuntimeException(e);
         }
