@@ -183,10 +183,13 @@
             <artifactId>importer-rxnorm-owl</artifactId>
             <scope>runtime</scope>
         </dependency>
+        <!-- The group is written out: komet-bom has no entry for this importer, and Maven 4 gives a
+             dependency its reactor sibling's version only when the groupId is literal, not
+             ${project.groupId}. A version here would be removed at every feature start, which takes
+             intra-reactor versions out. -->
         <dependency>
-            <groupId>${project.groupId}</groupId>
+            <groupId>dev.ikm.tinkar</groupId>
             <artifactId>importer-loinc</artifactId>
-            <version>${project.version}</version>
             <scope>runtime</scope>
         </dependency>
         <dependency>
