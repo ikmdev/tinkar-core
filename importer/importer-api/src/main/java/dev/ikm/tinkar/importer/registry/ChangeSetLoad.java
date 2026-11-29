@@ -443,7 +443,9 @@ public final class ChangeSetLoad {
 
     /** Loads one file whole and registers the load. */
     private static Result loaded(Path file, String checksum, Outcome outcome, Optional<String> firstRefusal, LoadedHere here) {
-        LoadEntitiesFromProtobufFile loader = new LoadEntitiesFromProtobufFile(file.toFile());
+        // This load reports what the loader refuses, once per file, so the loader does not
+        // also log each refused record at ERROR.
+        LoadEntitiesFromProtobufFile loader = new LoadEntitiesFromProtobufFile(file.toFile()).refusalsReportedByCaller();
         EntityCountSummary counts = loader.compute();
         if (!loader.complete()) {
             List<String> failures = loader.failures();

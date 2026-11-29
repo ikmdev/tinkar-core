@@ -141,6 +141,11 @@ public class LoadEntitiesFromProtobufFile extends TrackingCallable<EntityCountSu
      * returns; {@link #complete()} says whether it imported everything.
      */
     private final List<String> failures = new CopyOnWriteArrayList<>();
+    /**
+     * Whether the caller reports the records this import refuses, reading them from
+     * {@link #failures()}; see {@link #refusalsReportedByCaller()}.
+     */
+    private volatile boolean refusalsReportedByCaller;
 
     /**
      * The system property naming UUIDs to watch during every import, separated by commas or
@@ -195,6 +200,37 @@ public class LoadEntitiesFromProtobufFile extends TrackingCallable<EntityCountSu
     public LoadEntitiesFromProtobufFile watch(UUID... uuids) {
         watchList.addAll(Arrays.asList(uuids));
         return this;
+    }
+
+    /**
+     * Leaves the report of refused records to the caller, which reads them from
+     * {@link #failures()} and {@link #complete()}. A change-set load does: it tries a file
+     * refused for a component no file before it carried again after the rest, and reports a
+     * file refused in both passes once, with the first refusal's reason. Without this, the
+     * loader logs every refused record at ERROR, so a file that loads on the retry left an
+     * ERROR for each of its refused records, and one refused twice left one per record per
+     * pass beside the caller's own. With it, a record refused for a component the store does
+     * not hold is logged at DEBUG, the record beside it, and so is the count of records a
+     * format-1 or format-2 import fell short by; a record that fails for any other reason is
+     * still logged at ERROR with its stack trace.
+     *
+     * @return this loader
+     */
+    public LoadEntitiesFromProtobufFile refusalsReportedByCaller() {
+        refusalsReportedByCaller = true;
+        return this;
+    }
+
+    /**
+     * Logs a record refused for a component the store does not hold: at DEBUG when the caller
+     * reports refusals, otherwise at ERROR.
+     */
+    private void logRefusal(String format, Object... arguments) {
+        if (refusalsReportedByCaller) {
+            LOG.debug(format, arguments);
+        } else {
+            LOG.error(format, arguments);
+        }
     }
 
     private static Set<UUID> watchListFromProperty() {
@@ -441,7 +477,12 @@ public class LoadEntitiesFromProtobufFile extends TrackingCallable<EntityCountSu
             updateProgress(1, 1);
         }
         if (importCount.get() != expectedImports) {
-            LOG.warn("ERROR: Expected " + expectedImports + " imported Entities, but imported " + importCount.get());
+            String shortfall = "Expected " + expectedImports + " imported Entities, but imported " + importCount.get();
+            if (refusalsReportedByCaller) {
+                LOG.debug(shortfall);
+            } else {
+                LOG.warn("ERROR: " + shortfall);
+            }
         }
         return summarize();
     }
@@ -479,7 +520,7 @@ public class LoadEntitiesFromProtobufFile extends TrackingCallable<EntityCountSu
             } catch (VertexDerivation.UnnamedComponentException unnamed) {
                 importCount.decrementAndGet();
                 failures.add(unnamed.getMessage());
-                LOG.error("Not imported: {}", unnamed.getMessage());
+                logRefusal("Not imported: {}", unnamed.getMessage());
             }
         }
     }
@@ -518,7 +559,7 @@ public class LoadEntitiesFromProtobufFile extends TrackingCallable<EntityCountSu
                         if (e instanceof IllegalStateException && e.getMessage() != null
                                 && (e.getMessage().contains("No entity key found for UUIDs")
                                 || e.getMessage().contains("Entity byte[] not found"))) {
-                            LOG.error("{}. Error transforming Protobuf message: {} \n  {}", errorCount.getAndIncrement(), e.getMessage(), record);
+                            logRefusal("{}. Error transforming Protobuf message: {} \n  {}", errorCount.getAndIncrement(), e.getMessage(), record);
                         } else {
                             LOG.error("{}. Error transforming Protobuf message: {}  \n  {}", errorCount.getAndIncrement(), e.getMessage(), record, e);
                         }
