@@ -397,6 +397,12 @@ public class SpinedArray64Provider implements PrimitiveDataService, EntityStore,
         return name;
     }
 
+    /** @return whether the store was opened with no root, held in memory only */
+    @Override
+    public boolean memoryOnly() {
+        return files == null;
+    }
+
     // ---------- identity ----------
 
     /** A 64-bit store mints a nid under the entity's pattern: see {@link #getEntityKey(PublicId, PublicId)}. */

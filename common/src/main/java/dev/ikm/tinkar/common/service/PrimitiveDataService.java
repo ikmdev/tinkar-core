@@ -452,6 +452,17 @@ public interface PrimitiveDataService {
     }
 
     /**
+     * Whether the store keeps nothing on disk, so everything written to it is gone when it stops.
+     * Data whose only copy would be in the store, such as a document kept only in the knowledge
+     * base, is refused in such a store (IKE-Network/ike-issues#1313).
+     *
+     * @return true for a store held in memory only; false, the default, for one kept on disk
+     */
+    default boolean memoryOnly() {
+        return false;
+    }
+
+    /**
      * Signals the data provider to suppress per-entity indexing.
      * Set to {@code true} before bulk import and {@code false} after,
      * so that the index can be rebuilt in a single batch pass.
