@@ -20,7 +20,9 @@ import dev.ikm.tinkar.importer.ImportException;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -29,7 +31,7 @@ import java.util.UUID;
 /**
  * What the importer reads of a GSRS substance record: its UUID, whether it is a primary
  * definition or an alternative definition of another substance, its class, its UNII when it has
- * one, and its names. The rest of the record (codes, structure, relationships, ...) is not read.
+ * one, its names and its codes. The rest of the record (structure, relationships, ...) is not read.
  *
  * @param uuid           the UUID GSRS gives the substance
  * @param primary        true for a primary definition; false for an alternative definition, which
@@ -37,11 +39,63 @@ import java.util.UUID;
  * @param substanceClass the class as GSRS names it ({@code chemical}, {@code nucleicAcid}, ...)
  * @param unii           the UNII ({@code approvalID}), which only approved substances have
  * @param names          the names, in record order
+ * @param codes          the codes, in record order
  */
-public record Substance(UUID uuid, boolean primary, String substanceClass, Optional<String> unii, List<Name> names) {
+public record Substance(UUID uuid, boolean primary, String substanceClass, Optional<String> unii, List<Name> names,
+                        List<Code> codes) {
 
     /** The GSRS type of a name that is a code, such as a manufacturer's research code. */
     public static final String CODE_NAME_TYPE = "cd";
+
+    /** The code system of the UNII, which the importer writes from {@code approvalID} already. */
+    public static final String UNII_CODE_SYSTEM = "FDA UNII";
+
+    /** The GSRS type of a code that identifies the substance itself. */
+    public static final String PRIMARY_CODE_TYPE = "PRIMARY";
+
+    /**
+     * One of a substance's codes: its identifier in another system.
+     *
+     * @param uuid       the UUID GSRS gives the code, stable across releases
+     * @param system     the code system, as GSRS names it ({@code CAS}, {@code RXCUI}, ...)
+     * @param code       the code
+     * @param type       the GSRS code type: {@code PRIMARY} for the substance's own code in the
+     *                   system; others, such as {@code CONCEPT} (a category the substance falls
+     *                   under) or {@code SUPERSEDED}, say something else
+     * @param deprecated true when GSRS marks the code deprecated
+     */
+    public record Code(UUID uuid, String system, String code, String type, boolean deprecated) {
+
+        /**
+         * Validates.
+         */
+        public Code {
+            Objects.requireNonNull(uuid, "uuid");
+            Objects.requireNonNull(system, "system");
+            Objects.requireNonNull(code, "code");
+            Objects.requireNonNull(type, "type");
+        }
+
+        /**
+         * Why the code is not written as an identifier of its substance, if it is not: the UNII,
+         * which is written already; a deprecated code; or a code whose type says something other
+         * than that it identifies the substance.
+         *
+         * @return the reason, empty for a code written
+         */
+        public Optional<String> leftOut() {
+            if (UNII_CODE_SYSTEM.equals(system)) {
+                return Optional.of("UNII, written from the approval ID");
+            }
+            if (deprecated) {
+                return Optional.of("deprecated");
+            }
+            if (!PRIMARY_CODE_TYPE.equals(type)) {
+                return Optional.of("type " + type);
+            }
+            return Optional.empty();
+        }
+    }
 
     /**
      * One of a substance's names.
@@ -94,6 +148,7 @@ public record Substance(UUID uuid, boolean primary, String substanceClass, Optio
         Objects.requireNonNull(substanceClass, "substanceClass");
         Objects.requireNonNull(unii, "unii");
         names = List.copyOf(Objects.requireNonNull(names, "names"));
+        codes = List.copyOf(Objects.requireNonNull(codes, "codes"));
     }
 
     /**
@@ -101,8 +156,8 @@ public record Substance(UUID uuid, boolean primary, String substanceClass, Optio
      *
      * @param record the record's JSON, as the dump holds it
      * @return the substance
-     * @throws ImportException when the record has no UUID, definition type or class, or a name has
-     *                         no text or no UUID
+     * @throws ImportException when the record has no UUID, definition type or class, a name has no
+     *                         text or no UUID, or a code has no UUID, system or code
      */
     public static Substance of(JsonNode record) {
         String uuid = text(record, "uuid").orElseThrow(() -> new ImportException("A GSRS record has no uuid"));
@@ -129,13 +184,28 @@ public record Substance(UUID uuid, boolean primary, String substanceClass, Optio
                 throw new ImportException("GSRS record " + uuid + " has a name whose uuid is not a UUID: " + nameUuid, e);
             }
         }
+        List<Code> codes = new ArrayList<>();
+        for (JsonNode code : record.path("codes")) {
+            String system = text(code, "codeSystem").orElseThrow(() ->
+                    new ImportException("GSRS record " + uuid + " has a code with no codeSystem"));
+            String value = text(code, "code").orElseThrow(() ->
+                    new ImportException("GSRS record " + uuid + " has a " + system + " code with no code"));
+            String codeUuid = text(code, "uuid").orElseThrow(() ->
+                    new ImportException("GSRS record " + uuid + " has a code with no uuid: " + system + " " + value));
+            try {
+                codes.add(new Code(UUID.fromString(codeUuid), system, value, text(code, "type").orElse(""),
+                        code.path("deprecated").asBoolean(false)));
+            } catch (IllegalArgumentException e) {
+                throw new ImportException("GSRS record " + uuid + " has a code whose uuid is not a UUID: " + codeUuid, e);
+            }
+        }
         try {
             return new Substance(UUID.fromString(uuid), switch (definitionType) {
                 case "PRIMARY" -> true;
                 case "ALTERNATIVE" -> false;
                 default -> throw new ImportException("GSRS record " + uuid + " has definitionType " + definitionType
                         + ", neither PRIMARY nor ALTERNATIVE");
-            }, substanceClass, text(record, "approvalID"), names);
+            }, substanceClass, text(record, "approvalID"), names, codes);
         } catch (IllegalArgumentException e) {
             throw new ImportException("GSRS record has a uuid that is not a UUID: " + uuid, e);
         }
@@ -196,14 +266,54 @@ public record Substance(UUID uuid, boolean primary, String substanceClass, Optio
     }
 
     /**
-     * How many names, other than the one the substance is shown by, GSRS types as codes. They are
-     * not written as names.
+     * The names, other than the one the substance is shown by, GSRS types as codes, in record
+     * order. They are not written as names.
      *
-     * @return the count
+     * @return the code names
      */
-    public long codeNames() {
+    public List<Name> codeNames() {
         Optional<Name> shown = shown();
-        return names.stream().filter(name -> !(shown.isPresent() && name == shown.get())).filter(Name::code).count();
+        return names.stream().filter(name -> !(shown.isPresent() && name == shown.get())).filter(Name::code).toList();
+    }
+
+    /**
+     * The {@linkplain #codeNames() code names} written as identifiers: each, in record order,
+     * except one spelled exactly as one before it.
+     *
+     * @return the code names written
+     */
+    public List<Name> codeNameIdentifiers() {
+        Set<String> spelled = new HashSet<>();
+        return codeNames().stream().filter(name -> spelled.add(name.name())).toList();
+    }
+
+    /**
+     * The codes written as identifiers, in record order: each code that is not
+     * {@linkplain Code#leftOut() left out}, except one with the same system and code as one before it.
+     *
+     * @return the codes written
+     */
+    public List<Code> identifierCodes() {
+        Set<String> seen = new HashSet<>();
+        return codes.stream().filter(code -> code.leftOut().isEmpty())
+                .filter(code -> seen.add(code.system() + "|" + code.code())).toList();
+    }
+
+    /**
+     * The codes not written, counted by why: each {@linkplain Code#leftOut() reason}, and
+     * {@code repeat} for a code written already under the same system.
+     *
+     * @return the counts, in the order the reasons first occur
+     */
+    public Map<String, Long> codesLeftOut() {
+        Map<String, Long> leftOut = new LinkedHashMap<>();
+        codes.forEach(code -> code.leftOut().ifPresent(reason -> leftOut.merge(reason, 1L, Long::sum)));
+        long written = codes.stream().filter(code -> code.leftOut().isEmpty()).count();
+        long repeats = written - identifierCodes().size();
+        if (repeats > 0) {
+            leftOut.put("repeat", repeats);
+        }
+        return leftOut;
     }
 
     private static Optional<String> text(JsonNode node, String field) {

@@ -28,9 +28,10 @@ import java.util.UUID;
 /**
  * The identities the GSRS importer mints, and the starter-set concepts it states them under.
  * Every identity is a type 5 UUID: the importer's own concepts (its module, author, roots, the
- * substance classes, and its identifier sources) from the namespace and a {@code shared|} key, a
- * substance from the namespace and the UUID GSRS gives it, and each of a substance's semantics
- * from the substance's UUID and a word naming the semantic. So a second import of the same origin
+ * substance classes, and its identifier sources) from the namespace and a {@code shared|} key, an
+ * identifier source per GSRS code system from the namespace and the system's name, a substance
+ * from the namespace and the UUID GSRS gives it, and each of a substance's semantics from the
+ * substance's UUID and a word naming the semantic (with the UUID GSRS gives a name or code). So a second import of the same origin
  * writes nothing new, and two releases agree on every substance they share: GSRS keeps a
  * substance's UUID from release to release.
  */
@@ -84,7 +85,9 @@ public final class GsrsTerms {
         /** Identifier source of a UNII, the identifier the FDA gives an approved substance. */
         UNII("unii", "Unique Ingredient Identifier (GSRS)", "UNII"),
         /** Identifier source of the UUID GSRS gives every substance, approved or not. */
-        GSRS_UUID("gsrs uuid", "GSRS substance UUID (GSRS)", "GSRS substance UUID");
+        GSRS_UUID("gsrs uuid", "GSRS substance UUID (GSRS)", "GSRS substance UUID"),
+        /** Identifier source of a name GSRS types as a code, such as a manufacturer's research code. */
+        CODE_NAME("code name", "GSRS code name (GSRS)", "GSRS code name");
 
         private final String key;
         private final String fullyQualifiedName;
@@ -148,7 +151,7 @@ public final class GsrsTerms {
                 case SUBSTANCE -> PublicIds.of(ROOT.uuid(namespace));
                 case CHEMICAL, PROTEIN, NUCLEIC_ACID, POLYMER, MIXTURE, STRUCTURALLY_DIVERSE, SPECIFIED_SUBSTANCE_G1,
                      CONCEPT -> PublicIds.of(SUBSTANCE.uuid(namespace));
-                case UNII, GSRS_UUID -> KernelConcept.IDENTIFIER_SOURCE.publicId();
+                case UNII, GSRS_UUID, CODE_NAME -> KernelConcept.IDENTIFIER_SOURCE.publicId();
             };
         }
 
@@ -186,5 +189,16 @@ public final class GsrsTerms {
      */
     public static UUID substanceUuid(UUID namespace, UUID gsrsUuid) {
         return UuidT5Generator.get(namespace, "substance|" + gsrsUuid);
+    }
+
+    /**
+     * The UUID of a GSRS code system's identifier source: {@code T5(namespace, "code system|" + system)}.
+     *
+     * @param namespace the import's namespace
+     * @param system    the code system, as GSRS names it ({@code CAS}, {@code RXCUI}, ...)
+     * @return the UUID
+     */
+    public static UUID codeSystemUuid(UUID namespace, String system) {
+        return UuidT5Generator.get(namespace, "code system|" + system);
     }
 }

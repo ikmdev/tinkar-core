@@ -23,12 +23,14 @@ import dev.ikm.tinkar.importer.ImportException;
 import dev.ikm.tinkar.importer.StoreWriter;
 import dev.ikm.tinkar.importer.gsrs.GsrsTerms.Shared;
 import dev.ikm.tinkar.terms.ConceptFacade;
+import dev.ikm.tinkar.terms.EntityProxy;
 import dev.ikm.tinkar.terms.KernelConcept;
 import dev.ikm.tinkar.terms.KernelPattern;
 import org.eclipse.collections.api.factory.Lists;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,17 +43,24 @@ import java.util.UUID;
  * <p>Before the first substance, the importer's own concepts ({@link Shared}): its module under
  * the starter set's Module, its author under User, its root under the root vertex, Substance under
  * the root, a concept per substance class under Substance, and the UNII and GSRS UUID identifier
- * sources under Identifier Source. Each is named by a fully qualified and a regular name.
+ * and GSRS code name identifier sources under Identifier Source. Each is named by a fully qualified
+ * and a regular name. An identifier source per GSRS code system is written, the same way, before
+ * the first code in it.
  *
  * <p>Per substance: a concept, named in full by the name GSRS shows it by with the semantic tag
  * {@code (GSRS substance)} and by that name alone (preferred); also named by each of its
  * {@linkplain Substance#otherNames() other names} (acceptable), each identified by the UUID GSRS
  * gives the name; identified by its GSRS UUID and, when it has one, its UNII; and stated a kind of
- * its class. Every name is written in English, as all but a handful of GSRS names are tagged. Its
- * code names, other codes, structure and relationships are not written yet.
+ * its class. Every name is written in English, as all but a handful of GSRS names are tagged.
+ * Identified, too, by each of its {@linkplain Substance#identifierCodes() codes} in other systems,
+ * each under its code system's identifier source and identified by the UUID GSRS gives the code,
+ * and by each of its {@linkplain Substance#codeNameIdentifiers() code names}, under GSRS code
+ * name. A code whose type says something other than that it identifies the substance is
+ * {@linkplain Substance#codesLeftOut() counted and left out}. Its structure and relationships are
+ * not written yet.
  *
- * <p>Every version is written under one stamp: the release date, GSRS's author and module, the
- * import's path.
+ * <p>Every version is written under one stamp: the release date at noon UTC, GSRS's author and
+ * module, the import's path.
  */
 final class SubstanceWriter {
 
@@ -61,6 +70,11 @@ final class SubstanceWriter {
     private final UUID namespace;
     private final Stamp stamp;
     private final Map<String, Long> byClass = new TreeMap<>();
+    private final Map<String, ConceptFacade> codeSystems = new HashMap<>();
+    private final Map<String, Long> codesBySystem = new TreeMap<>();
+    private final Map<String, Long> codesLeftOut = new TreeMap<>();
+    private long codeNameIdentifiers;
+    private long codeNameRepeats;
     private long substances;
     private long uniiIdentifiers;
     private long unnamed;
@@ -100,6 +114,12 @@ final class SubstanceWriter {
         details.put("code names left out", codeNames);
         details.put("duplicate names left out", duplicateNames);
         details.put("names tagged other than English, written in English", otherLanguageNames);
+        details.put("code systems", (long) codeSystems.size());
+        details.put("codes", codesBySystem.values().stream().mapToLong(Long::longValue).sum());
+        codesBySystem.forEach((system, count) -> details.put("codes: " + system, count));
+        codesLeftOut.forEach((reason, count) -> details.put("codes left out: " + reason, count));
+        details.put("code names written as identifiers", codeNameIdentifiers);
+        details.put("code names left out as repeats", codeNameRepeats);
         return details;
     }
 
@@ -143,7 +163,7 @@ final class SubstanceWriter {
             writer.describe(stamp, nid, UuidT5Generator.get(uuid, "name|" + other.uuid()), other.name(),
                     KernelConcept.REGULAR_NAME_DESCRIPTION_TYPE, GsrsTerms.ACCEPTABLE);
         }
-        long codes = substance.codeNames();
+        long codes = substance.codeNames().size();
         otherNames += others.size();
         codeNames += codes;
         duplicateNames += Math.max(0, substance.names().size() - (substance.named() ? 1 : 0) - codes - others.size());
@@ -155,6 +175,20 @@ final class SubstanceWriter {
                     nid, Lists.immutable.of(Shared.UNII.concept(namespace), substance.unii().get()));
             uniiIdentifiers++;
         }
+        for (Substance.Code code : substance.identifierCodes()) {
+            writer.semantic(stamp, PublicIds.of(UuidT5Generator.get(uuid, "code|" + code.uuid())),
+                    KernelPattern.IDENTIFIER_PATTERN, nid, Lists.immutable.of(codeSystem(code.system()), code.code()));
+            codesBySystem.merge(code.system(), 1L, Long::sum);
+        }
+        substance.codesLeftOut().forEach((reason, count) -> codesLeftOut.merge(reason, count, Long::sum));
+        List<Substance.Name> codeNames = substance.codeNameIdentifiers();
+        for (Substance.Name codeName : codeNames) {
+            writer.semantic(stamp, PublicIds.of(UuidT5Generator.get(uuid, "code name|" + codeName.uuid())),
+                    KernelPattern.IDENTIFIER_PATTERN, nid,
+                    Lists.immutable.of(Shared.CODE_NAME.concept(namespace), codeName.name()));
+        }
+        codeNameIdentifiers += codeNames.size();
+        codeNameRepeats += codes - codeNames.size();
         writer.statedParent(stamp, PublicIds.of(uuid), PublicIds.of(substanceClass.uuid(namespace)));
         byClass.merge(substance.substanceClass(), 1L, Long::sum);
         if (!substance.named()) {
@@ -163,6 +197,17 @@ final class SubstanceWriter {
         if (++substances % 10_000 == 0) {
             LOG.info("substances: {}", substances);
         }
+    }
+
+    /** A code system's identifier source, written before its first code. */
+    private ConceptFacade codeSystem(String system) {
+        return codeSystems.computeIfAbsent(system, name -> {
+            UUID uuid = GsrsTerms.codeSystemUuid(namespace, name);
+            long nid = writer.concept(stamp, PublicIds.of(uuid));
+            describe(nid, uuid, name + " (GSRS)", name);
+            writer.statedParent(stamp, PublicIds.of(uuid), KernelConcept.IDENTIFIER_SOURCE.publicId());
+            return EntityProxy.Concept.make(name + " (GSRS)", PublicIds.of(uuid));
+        });
     }
 
     private void describe(long nid, UUID uuid, String fullyQualifiedName, String regularName) {

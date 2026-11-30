@@ -31,6 +31,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
@@ -76,7 +77,7 @@ public final class GsrsImporter implements KnowledgeImporter {
     @Override
     public String description() {
         return "GSRS: the FDA Global Substance Registration System's public data, each substance named by"
-                + " its names and identified by its UNII";
+                + " its names and identified by its UNII and its codes in other systems";
     }
 
     @Override
@@ -97,7 +98,7 @@ public final class GsrsImporter implements KnowledgeImporter {
             origin.verify();
 
             SubstanceWriter substanceWriter = new SubstanceWriter(writer, namespace, path,
-                    releaseDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli());
+                    stampTime(releaseDate));
             substanceWriter.shared();
             long alternatives = 0;
             try (Stream<JsonNode> records = origin.records()) {
@@ -117,6 +118,17 @@ public final class GsrsImporter implements KnowledgeImporter {
                     Duration.between(start, Instant.now()))
                     .withReleaseDate(releaseDate.atStartOfDay(ZoneOffset.UTC).toInstant());
         }
+    }
+
+    /**
+     * The time every version is stamped at: noon UTC on the release date, which is the release
+     * date in every time zone from UTC-12 to UTC+11, so Komet shows the date GSRS gives it.
+     *
+     * @param releaseDate the release date
+     * @return epoch milliseconds
+     */
+    static long stampTime(LocalDate releaseDate) {
+        return releaseDate.atTime(LocalTime.NOON).toInstant(ZoneOffset.UTC).toEpochMilli();
     }
 
     private static LocalDate parseDate(String value) {
