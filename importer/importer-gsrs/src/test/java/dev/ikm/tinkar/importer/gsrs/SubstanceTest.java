@@ -22,7 +22,11 @@ import dev.ikm.tinkar.importer.ImportException;
 import dev.ikm.tinkar.importer.gsrs.GsrsTerms.Shared;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -103,7 +107,7 @@ class SubstanceTest {
                 texts(substance.otherNames()),
                 "in record order; the code and the exact repeat of the shown name left out; case and"
                         + " bracketed sources kept");
-        assertEquals(1, substance.codeNames());
+        assertEquals(List.of("SQ 9343"), texts(substance.codeNames()));
     }
 
     @Test
@@ -113,7 +117,8 @@ class SubstanceTest {
                 """.formatted(UUID_TEXT, name("AB-1234", "cd", true), name("AB 1234", "cd", false))));
         assertEquals("AB-1234", substance.name(), "the display name, though a code");
         assertEquals(List.of(), substance.otherNames());
-        assertEquals(1, substance.codeNames(), "only the code not shown");
+        assertEquals(List.of("AB 1234"), texts(substance.codeNames()), "only the code not shown");
+        assertEquals(List.of("AB 1234"), texts(substance.codeNameIdentifiers()));
     }
 
     @Test
@@ -181,6 +186,96 @@ class SubstanceTest {
         assertEquals(GsrsTerms.substanceUuid(namespace, gsrsUuid), GsrsTerms.substanceUuid(namespace, gsrsUuid));
         assertFalse(GsrsTerms.substanceUuid(namespace, gsrsUuid).equals(gsrsUuid),
                 "minted in the namespace, not GSRS's own UUID");
+    }
+
+    @Test
+    void writesTheCodesThatIdentifyTheSubstanceAndCountsTheRest() throws Exception {
+        // PHYTATE SODIUM's codes in the 2026-08-06 release, with made-up code UUIDs, plus a repeat
+        // and a deprecated code.
+        Substance substance = Substance.of(record("""
+                {"uuid":"%s","definitionType":"PRIMARY","substanceClass":"chemical","approvalID":"88496G1ERL",
+                 "names":[%s],"codes":[%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s]}
+                """.formatted(UUID_TEXT, name("PHYTATE SODIUM", "of", true),
+                code("CAS", "7205-52-9", "PRIMARY", false),
+                code("NCI_THESAURUS", "C87690", "PRIMARY", false),
+                code("RXCUI", "9903", "PRIMARY", false),
+                code("MERCK INDEX", "m8769", "PRIMARY", false),
+                code("EVMPD", "SUB15319MIG", "PRIMARY", false),
+                code("ChEMBL", "CHEMBL2005481", "PRIMARY", false),
+                code("NCI_THESAURUS", "C360", "CONCEPT", false),
+                code("FDA UNII", "88496G1ERL", "PRIMARY", false),
+                code("EPA CompTox", "DTXSID60992770", "PRIMARY", false),
+                code("DAILYMED", "88496G1ERL", "PRIMARY", false),
+                code("SMS_ID", "100000159723", "PRIMARY", false),
+                code("CAS", "7205-52-9", "PRIMARY", false),
+                code("CAS", "14306-25-3", "PRIMARY", true))));
+        assertEquals(13, substance.codes().size());
+        assertEquals(List.of("CAS 7205-52-9", "NCI_THESAURUS C87690", "RXCUI 9903", "MERCK INDEX m8769",
+                        "EVMPD SUB15319MIG", "ChEMBL CHEMBL2005481", "EPA CompTox DTXSID60992770",
+                        "DAILYMED 88496G1ERL", "SMS_ID 100000159723"),
+                substance.identifierCodes().stream().map(code -> code.system() + " " + code.code()).toList(),
+                "in record order; DailyMed's code is the UNII's text, but in its own system, so kept");
+        assertEquals(Map.of("type CONCEPT", 1L, "UNII, written from the approval ID", 1L, "deprecated", 1L,
+                "repeat", 1L), substance.codesLeftOut());
+        assertEquals(Optional.of("type CONCEPT"), substance.codes().get(6).leftOut(),
+                "NCIt's Chelating Agent is a category PHYTATE SODIUM falls under, not its code");
+    }
+
+    @Test
+    void writesEachCodeNameOnceAsAnIdentifier() throws Exception {
+        Substance substance = Substance.of(record("""
+                {"uuid":"%s","definitionType":"PRIMARY","substanceClass":"chemical","names":[%s,%s,%s,%s]}
+                """.formatted(UUID_TEXT, name("PHYTATE SODIUM", "of", true), name("SQ 9343", "cd", false),
+                name("SQ-9343", "cd", false), name("SQ 9343", "cd", false))));
+        assertEquals(3, substance.codeNames().size());
+        assertEquals(List.of("SQ 9343", "SQ-9343"), texts(substance.codeNameIdentifiers()),
+                "spelled differently, so both; the exact repeat once");
+        assertEquals(List.of(), substance.codes(), "a record with no codes");
+    }
+
+    @Test
+    void refusesAnIncompleteCode() {
+        for (String bad : List.of(
+                """
+                {"uuid":"00000000-0000-4000-8000-0000000000c1","code":"1","type":"PRIMARY"}""",
+                """
+                {"uuid":"00000000-0000-4000-8000-0000000000c1","codeSystem":"CAS","type":"PRIMARY"}""",
+                """
+                {"codeSystem":"CAS","code":"1","type":"PRIMARY"}""",
+                """
+                {"uuid":"not a uuid","codeSystem":"CAS","code":"1","type":"PRIMARY"}""")) {
+            assertThrows(ImportException.class, () -> Substance.of(record("""
+                    {"uuid":"%s","definitionType":"PRIMARY","substanceClass":"chemical","names":[],"codes":[%s]}
+                    """.formatted(UUID_TEXT, bad))), bad);
+        }
+    }
+
+    @Test
+    void mintsAnIdentifierSourcePerCodeSystem() {
+        UUID namespace = UUID.fromString(GsrsTerms.DEFAULT_NAMESPACE);
+        assertEquals(GsrsTerms.codeSystemUuid(namespace, "RXCUI"), GsrsTerms.codeSystemUuid(namespace, "RXCUI"));
+        assertFalse(GsrsTerms.codeSystemUuid(namespace, "RXCUI").equals(GsrsTerms.codeSystemUuid(namespace, "CAS")));
+        for (Shared shared : Shared.values()) {
+            assertFalse(shared.uuid(namespace).equals(GsrsTerms.codeSystemUuid(namespace, "RXCUI")), shared.name());
+        }
+    }
+
+    @Test
+    void stampsAtNoonUtcSoTheReleaseDateShowsEverywhere() {
+        LocalDate release = LocalDate.of(2026, 8, 6);
+        Instant stamp = Instant.ofEpochMilli(GsrsImporter.stampTime(release));
+        assertEquals(Instant.parse("2026-08-06T12:00:00Z"), stamp);
+        for (String zone : List.of("Pacific/Honolulu", "America/Los_Angeles", "America/New_York", "Europe/London",
+                "Asia/Tokyo")) {
+            assertEquals(release, stamp.atZone(ZoneId.of(zone)).toLocalDate(), zone);
+        }
+    }
+
+    /** A code in the dump's shape, with the next made-up UUID. */
+    private String code(String system, String code, String type, boolean deprecated) {
+        return """
+                {"uuid":"00000000-0000-4000-9000-%012d","codeSystem":"%s","code":"%s","type":"%s","deprecated":%s}"""
+                .formatted(++nameCount, system, code, type, deprecated);
     }
 
     /** A name in the dump's shape, English, with the next made-up UUID: ...0001, ...0002, .... */
