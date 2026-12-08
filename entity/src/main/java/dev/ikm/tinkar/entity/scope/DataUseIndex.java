@@ -22,9 +22,10 @@ import dev.ikm.tinkar.entity.EntityRecordFactory;
 import dev.ikm.tinkar.entity.EntityVersion;
 import dev.ikm.tinkar.entity.SemanticEntity;
 import dev.ikm.tinkar.entity.StampEntity;
-import dev.ikm.tinkar.entity.boundary.DataKind;
 import dev.ikm.tinkar.entity.boundary.EntityBoundaries;
-import dev.ikm.tinkar.entity.boundary.ModuleKinds;
+import dev.ikm.tinkar.entity.boundary.ModuleResidence;
+import dev.ikm.tinkar.entity.boundary.Residence;
+import dev.ikm.tinkar.entity.boundary.Reach;
 import dev.ikm.tinkar.entity.boundary.References;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,9 +54,10 @@ import java.util.function.ObjLongConsumer;
 /**
  * The data-use index a store keeps for scope deletes (IKE-Network/ike-issues#1313; design
  * {@code design-2026-10-20-instance-data}, "The data-use index"): for every version written under
- * an shared or local STAMP, the STAMP's use, and each reference the version carries other
- * than its semantic's pattern and referenced component whose target is not knowledge. Knowledge
- * versions are not read for references: the commit boundary refuses knowledge referencing data.
+ * a shared or local STAMP, the STAMP's use, and each reference the version carries other
+ * than its semantic's pattern and referenced component whose target is not ubiquitous. Ubiquitous
+ * versions are not read for references: the commit boundary refuses ubiquitous data referencing
+ * data of a narrower reach.
  *
  * <p>The store calls {@link #merged(Object)} after each merge, {@link #loadPhase(boolean)} as a
  * load phase begins and ends, {@link #erased(Entity)} for each component it erases, and
@@ -94,7 +96,7 @@ public final class DataUseIndex implements DataUse {
     private final ConcurrentHashMap<Long, Set<Long>> stampUse = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Set<Long>> referrers = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Long> stampModules = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, DataKind> moduleKinds = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, Residence> moduleResidences = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<Long> pending = new ConcurrentLinkedQueue<>();
     private final AtomicInteger pendingCount = new AtomicInteger();
     private final AtomicLong rebuilds = new AtomicLong();
@@ -334,7 +336,7 @@ public final class DataUseIndex implements DataUse {
         long uses = stampUse.values().stream().mapToLong(Set::size).sum();
         long references = referrers.values().stream().mapToLong(Set::size).sum();
         return String.format("%,d shared or local STAMP(s) with %,d use(s), %,d referenced component(s) with %,d reference(s), %,d module(s)",
-                stampUse.size(), uses, referrers.size(), references, moduleKinds.size());
+                stampUse.size(), uses, referrers.size(), references, moduleResidences.size());
     }
 
     // ── internals ────────────────────────────────────────────────────────────
@@ -344,14 +346,14 @@ public final class DataUseIndex implements DataUse {
         for (Object o : entity.versions()) {
             EntityVersion version = (EntityVersion) o;
             long stamp = version.stampNid();
-            DataKind kind = stampKind(stamp);
-            if (kind == null) {
+            Residence residence = stampResidence(stamp);
+            if (residence == null) {
                 if (deferUnresolved) {
                     defer(nid);
                     return;
                 }
-                // A STAMP the store does not hold: its kind cannot be known, so the version counts as data.
-            } else if (kind == DataKind.KNOWLEDGE) {
+                // A STAMP the store does not hold: its residence cannot be known, so the version counts as data.
+            } else if (residence.reach() == Reach.UBIQUITOUS) {
                 continue;
             }
             add(stampUse, stamp, nid);
@@ -359,15 +361,15 @@ public final class DataUseIndex implements DataUse {
                 if (target == 0 || target == nid || References.PATTERN.equals(where) || References.REFERENCED_COMPONENT.equals(where)) {
                     return;
                 }
-                if (!knowledge(target)) {
+                if (!ubiquitous(target)) {
                     add(referrers, target, nid);
                 }
             });
         }
     }
 
-    /** The kind of a STAMP's module, or null when the store does not hold the STAMP. */
-    private DataKind stampKind(long stamp) {
+    /** The residence of a STAMP's module, or null when the store does not hold the STAMP. */
+    private Residence stampResidence(long stamp) {
         Long module = stampModules.get(stamp);
         if (module == null) {
             long read = EntityBoundaries.moduleOf(stamp);
@@ -377,38 +379,39 @@ public final class DataUseIndex implements DataUse {
             stampModules.putIfAbsent(stamp, read);
             module = read;
         }
-        DataKind kind = moduleKinds.get(module);
-        if (kind == null) {
-            kind = ModuleKinds.resolve(module).kind();
-            moduleKinds.putIfAbsent(module, kind);
+        Residence residence = moduleResidences.get(module);
+        if (residence == null) {
+            residence = ModuleResidence.resolve(module).residence();
+            moduleResidences.putIfAbsent(module, residence);
         }
-        return kind;
+        return residence;
     }
 
     /**
-     * Whether a referenced component is knowledge: every version of it, and of its pattern when it
-     * is a semantic, written under a knowledge STAMP. One the store does not hold yet is not.
+     * Whether a referenced component is ubiquitous: every version of it, and of its pattern when it
+     * is a semantic, written under a ubiquitous STAMP. One the store does not hold yet is not.
      */
-    private boolean knowledge(long nid) {
+    private boolean ubiquitous(long nid) {
         Optional<Entity<?>> held = read(nid);
         if (held.isEmpty()) {
             return false;
         }
         if (held.get() instanceof SemanticEntity<?> semantic) {
             Optional<Entity<?>> pattern = read(semantic.patternNid());
-            if (pattern.isEmpty() || !allKnowledge(pattern.get())) {
+            if (pattern.isEmpty() || !allUbiquitous(pattern.get())) {
                 return false;
             }
         }
-        return allKnowledge(held.get());
+        return allUbiquitous(held.get());
     }
 
-    private boolean allKnowledge(Entity<?> entity) {
+    private boolean allUbiquitous(Entity<?> entity) {
         if (entity instanceof StampEntity<?>) {
             return true;
         }
         for (Object o : entity.versions()) {
-            if (stampKind(((EntityVersion) o).stampNid()) != DataKind.KNOWLEDGE) {
+            Residence residence = stampResidence(((EntityVersion) o).stampNid());
+            if (residence == null || residence.reach() != Reach.UBIQUITOUS) {
                 return false;
             }
         }
@@ -428,12 +431,12 @@ public final class DataUseIndex implements DataUse {
         if (!current) {
             return;
         }
-        ModuleKinds.clear();
+        ModuleResidence.clear();
         EntityBoundaries.clear();
-        for (Map.Entry<Long, DataKind> known : moduleKinds.entrySet()) {
-            DataKind now = ModuleKinds.resolve(known.getKey()).kind();
-            if (now != known.getValue()) {
-                invalidate("module " + known.getKey() + " is now " + now.word() + ", was " + known.getValue().word());
+        for (Map.Entry<Long, Residence> known : moduleResidences.entrySet()) {
+            Residence now = ModuleResidence.resolve(known.getKey()).residence();
+            if (!now.equals(known.getValue())) {
+                invalidate("module " + known.getKey() + " now holds " + now.data() + ", was " + known.getValue().data());
                 return;
             }
         }
@@ -448,7 +451,7 @@ public final class DataUseIndex implements DataUse {
     private void rebuild() {
         long start = System.nanoTime();
         clearEntries();
-        ModuleKinds.clear();
+        ModuleResidence.clear();
         EntityBoundaries.clear();
         current = true;
         scan.forEachParallel((bytes, nid) -> {
@@ -468,7 +471,7 @@ public final class DataUseIndex implements DataUse {
         stampUse.clear();
         referrers.clear();
         stampModules.clear();
-        moduleKinds.clear();
+        moduleResidences.clear();
         pending.clear();
         pendingCount.set(0);
     }
@@ -507,17 +510,17 @@ public final class DataUseIndex implements DataUse {
     }
 
     private void write(DataOutputStream out) throws IOException {
-        List<Map.Entry<Long, DataKind>> modules = new ArrayList<>(moduleKinds.entrySet());
+        List<Map.Entry<Long, Residence>> modules = new ArrayList<>(moduleResidences.entrySet());
         out.writeInt(modules.size());
-        for (Map.Entry<Long, DataKind> module : modules) {
+        for (Map.Entry<Long, Residence> module : modules) {
             out.writeLong(module.getKey());
-            out.writeByte(module.getValue().ordinal());
+            out.writeByte(code(module.getValue()));
         }
-        // Only the data STAMPs' modules: a knowledge STAMP is read again when next merged under.
+        // Only the data STAMPs' modules: a ubiquitous STAMP is read again when next merged under.
         List<Map.Entry<Long, Long>> stamps = new ArrayList<>();
         for (Map.Entry<Long, Long> stamp : stampModules.entrySet()) {
-            DataKind kind = moduleKinds.get(stamp.getValue());
-            if (kind != null && kind != DataKind.KNOWLEDGE) {
+            Residence residence = moduleResidences.get(stamp.getValue());
+            if (residence != null && residence.reach() != Reach.UBIQUITOUS) {
                 stamps.add(stamp);
             }
         }
@@ -549,9 +552,8 @@ public final class DataUseIndex implements DataUse {
     }
 
     private void read(DataInputStream in) throws IOException {
-        DataKind[] kinds = DataKind.values();
         for (int i = in.readInt(); i > 0; i--) {
-            moduleKinds.put(in.readLong(), kinds[in.readByte()]);
+            moduleResidences.put(in.readLong(), residence(in.readByte()));
         }
         for (int i = in.readInt(); i > 0; i--) {
             stampModules.put(in.readLong(), in.readLong());
@@ -562,6 +564,31 @@ public final class DataUseIndex implements DataUse {
             pending.add(in.readLong());
             pendingCount.incrementAndGet();
         }
+    }
+
+    /**
+     * A residence's code in the index file: the ordinal its kind of data had before 2026-12-07
+     * (knowledge, file, local, shared), so an index written then reads as written.
+     */
+    private static int code(Residence residence) {
+        if (residence.savedInFile()) {
+            return 1;
+        }
+        return switch (residence.reach()) {
+            case UBIQUITOUS -> 0;
+            case LOCAL -> 2;
+            case SHARED -> 3;
+        };
+    }
+
+    private static Residence residence(int code) throws IOException {
+        return switch (code) {
+            case 0 -> Residence.UBIQUITOUS;
+            case 1 -> Residence.SAVED_IN_FILE;
+            case 2 -> Residence.LOCAL;
+            case 3 -> Residence.SHARED;
+            default -> throw new IOException("Not a residence code: " + code);
+        };
     }
 
     private static void readSets(DataInputStream in, ConcurrentHashMap<Long, Set<Long>> map) throws IOException {

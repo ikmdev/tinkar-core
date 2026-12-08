@@ -21,9 +21,10 @@ import dev.ikm.tinkar.entity.EntityVersion;
 import dev.ikm.tinkar.entity.PatternEntity;
 import dev.ikm.tinkar.entity.SemanticEntity;
 import dev.ikm.tinkar.entity.StampEntity;
-import dev.ikm.tinkar.entity.boundary.DataKind;
 import dev.ikm.tinkar.entity.boundary.EntityBoundaries;
-import dev.ikm.tinkar.entity.boundary.ModuleKinds;
+import dev.ikm.tinkar.entity.boundary.ModuleResidence;
+import dev.ikm.tinkar.entity.boundary.Residence;
+import dev.ikm.tinkar.entity.boundary.Reach;
 import dev.ikm.tinkar.entity.changeset.ChangeSetCompaction;
 import dev.ikm.tinkar.entity.changeset.IdentityIndex;
 import dev.ikm.tinkar.entity.export.ExportEntitiesToProtobufFile;
@@ -74,11 +75,12 @@ import java.util.zip.ZipOutputStream;
  * is designed to handle entities efficiently through a service thread, leveraging internal queues
  * for processing and persistence.
  *
- * <h2>A folder per kind (IKE-Network/ike-issues#1313)</h2>
+ * <h2>A folder per reach (IKE-Network/ike-issues#1313)</h2>
  *
- * Each entity goes to the stream of the kind of the module its latest version is written under,
- * read through {@link ModuleKinds} (design {@code design-2026-11-22-knowledge-shared-local}):
- * knowledge to {@code changeSets/src/main/resources} under the store root, as before, the folder a
+ * Each entity goes to the stream of the residence of the module its latest version is written under,
+ * read through {@link ModuleResidence} (design {@code design-2026-11-22-knowledge-shared-local}; reaches
+ * since 2026-12-07): ubiquitous data to {@code changeSets/src/main/resources} under the store root, as
+ * before, the folder a
  * release packages and Komet's sync adds to git; shared data to {@code sharedChangeSets}, synced
  * on a branch of its own in the knowledge base's remote; local data to {@code localChangeSets}, never synced; local data saved in
  * a file to {@code fileChangeSets}, which no store loads on opening, since the file is its record.
@@ -88,7 +90,7 @@ import java.util.zip.ZipOutputStream;
  * {@code <module name> [<module public id>] <user> <time> <random> ike-cs.zip}, so a module's
  * files can be found, replayed or deleted together. A STAMP goes with the entities written under
  * it, so each file's journal keeps its ordering contract. Until a store holds a module parent,
- * every module is knowledge and everything goes to the knowledge stream, as it always has.
+ * every module is ubiquitous and everything goes to the ubiquitous stream, as it always has.
  *
  * <h2>A change set that cannot be written</h2>
  *
@@ -115,13 +117,24 @@ public class ChangeSetWriterProvider implements ChangeSetWriterService, SaveStat
     public static final String EPHEMERAL_FOLDER = "ephemeralChangeSets";
 
     /**
-     * Where an entity is written: the knowledge stream, or one module's shared, local or file stream.
+     * Where an entity is written: the ubiquitous stream, or one module's shared, local or file stream.
      *
-     * @param kind      the kind of the entity's module
-     * @param moduleNid the module, for a shared, local or file stream; {@code 0} for knowledge
+     * @param residence the residence of the entity's module
+     * @param moduleNid the module, for a shared, local or file stream; {@code 0} for ubiquitous data
      */
-    record Stream(DataKind kind, long moduleNid) {
-        static final Stream KNOWLEDGE = new Stream(DataKind.KNOWLEDGE, 0);
+    record Stream(Residence residence, long moduleNid) {
+        static final Stream UBIQUITOUS = new Stream(Residence.UBIQUITOUS, 0);
+
+        /** @return whether the stream holds ubiquitous data, written to the knowledge base's own change sets */
+        boolean ubiquitous() {
+            return residence.reach() == Reach.UBIQUITOUS;
+        }
+
+        /** The stream of a module's data. */
+        static Stream of(long moduleNid) {
+            Residence residence = ModuleResidence.resolve(moduleNid).residence();
+            return residence.reach() == Reach.UBIQUITOUS ? UBIQUITOUS : new Stream(residence, moduleNid);
+        }
     }
 
     /**
@@ -297,18 +310,17 @@ public class ChangeSetWriterProvider implements ChangeSetWriterService, SaveStat
     }
 
     /**
-     * The file a session's stream is written to. Knowledge keeps its name and folder; a shared,
+     * The file a session's stream is written to. Ubiquitous data keeps its name and folder; a shared,
      * local or file stream is named for its module, by name for a person and by public id for a
-     * program, in its kind's folder.
+     * program, in the folder of its reach, or the file folder for data saved in a file.
      */
     File newZipFile(Stream stream) {
-        if (stream.kind() == DataKind.KNOWLEDGE) {
+        if (stream.ubiquitous()) {
             return newZipFile();
         }
-        File folder = switch (stream.kind()) {
+        File folder = stream.residence().savedInFile() ? fileChangeSetFolder : switch (stream.residence().reach()) {
             case SHARED -> sharedChangeSetFolder;
-            case FILE -> fileChangeSetFolder;
-            case LOCAL, KNOWLEDGE -> localChangeSetFolder;
+            case LOCAL, UBIQUITOUS -> localChangeSetFolder;
         };
         if (!folder.exists() && !folder.mkdirs()) {
             LOG.warn("Could not create the change set folder {}", folder);
@@ -319,11 +331,11 @@ public class ChangeSetWriterProvider implements ChangeSetWriterService, SaveStat
 
     @Override
     public Optional<File> newChangeSet(long moduleNid) {
-        DataKind kind = ModuleKinds.resolve(moduleNid).kind();
+        Stream stream = Stream.of(moduleNid);
         if (changeSetFolder == null) {
             return Optional.empty();
         }
-        return Optional.of(newZipFile(kind == DataKind.KNOWLEDGE ? Stream.KNOWLEDGE : new Stream(kind, moduleNid)));
+        return Optional.of(newZipFile(stream));
     }
 
     /**
@@ -359,7 +371,7 @@ public class ChangeSetWriterProvider implements ChangeSetWriterService, SaveStat
      * @return the file to finish into, in the same folder
      */
     static File finishedFile(Stream stream, File begun) {
-        if (stream.kind() == DataKind.KNOWLEDGE || !PrimitiveData.running()
+        if (stream.ubiquitous() || !PrimitiveData.running()
                 || PrimitiveData.textOptional(stream.moduleNid()).isEmpty()) {
             return begun;
         }
@@ -368,7 +380,7 @@ public class ChangeSetWriterProvider implements ChangeSetWriterService, SaveStat
     }
 
     /**
-     * The stream an entity goes to: the kind of the module its latest version is written under,
+     * The stream an entity goes to: the residence of the module its latest version is written under,
      * a STAMP's own module for a STAMP, so a STAMP and the versions written under it share a file.
      */
     static Stream streamOf(Entity<EntityVersion> entity) {
@@ -384,8 +396,7 @@ public class ChangeSetWriterProvider implements ChangeSetWriterService, SaveStat
             }
             module = latest == null ? 0 : EntityBoundaries.moduleOf(latest.stampNid());
         }
-        DataKind kind = ModuleKinds.resolve(module).kind();
-        return kind == DataKind.KNOWLEDGE ? Stream.KNOWLEDGE : new Stream(kind, module);
+        return Stream.of(module);
     }
 
     /**

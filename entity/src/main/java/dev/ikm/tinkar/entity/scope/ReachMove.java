@@ -25,9 +25,10 @@ import dev.ikm.tinkar.entity.EntityService;
 import dev.ikm.tinkar.entity.EntityVersion;
 import dev.ikm.tinkar.entity.SemanticEntity;
 import dev.ikm.tinkar.entity.SemanticEntityVersion;
-import dev.ikm.tinkar.entity.boundary.DataKind;
 import dev.ikm.tinkar.entity.boundary.EntityBoundaries;
-import dev.ikm.tinkar.entity.boundary.ModuleKinds;
+import dev.ikm.tinkar.entity.boundary.ModuleResidence;
+import dev.ikm.tinkar.entity.boundary.Residence;
+import dev.ikm.tinkar.entity.boundary.Reach;
 import dev.ikm.tinkar.entity.boundary.References;
 import dev.ikm.tinkar.entity.graph.DiTreeEntity;
 import dev.ikm.tinkar.entity.graph.adaptor.axiom.LogicalAxiom;
@@ -57,22 +58,23 @@ import java.util.function.LongConsumer;
 import java.util.function.LongFunction;
 
 /**
- * Moves documents from one kind of data to another, as sharing a document does, and as making a shared
- * one local does (IKE-Network/ike-issues#1313; decision 5 of
- * {@code design-2026-11-22-knowledge-shared-local}, settled by KEC on 2026-11-22). A document is
- * written under a module of its own, and its kind is that module's, so moving it states another
- * parent for the module. Everything written under the module moves with it, under the same identities
- * and STAMPs, and its change sets go to the folder of the new kind.
+ * Moves documents from one reach to another, as sharing a document does, and as making a shared one
+ * local does, with its file as its record or not (IKE-Network/ike-issues#1313; decision 5 of
+ * {@code design-2026-11-22-knowledge-shared-local}, settled by KEC on 2026-11-22; reaches since
+ * 2026-12-07). A document is written under a module of its own, and its {@link Residence} is that
+ * module's, so moving it states another parent for the module. Everything written under the module
+ * moves with it, under the same identities and STAMPs, and its change sets go to the folder of the new
+ * reach, or nowhere when a file is its record.
  *
  * <p>Refused, with nothing changed: a document written under a module that is not its own, an edit not
- * yet committed, a reference the new kind does not allow, from the documents or to them, and a
+ * yet committed, a reference the new residence does not allow, from the documents or to them, and a
  * store that does not hold the new parent.
  */
-public final class KindMove {
+public final class ReachMove {
 
-    private static final Logger LOG = LoggerFactory.getLogger(KindMove.class);
+    private static final Logger LOG = LoggerFactory.getLogger(ReachMove.class);
 
-    private KindMove() {
+    private ReachMove() {
     }
 
     /** Why documents were not moved, in words for the person who asked. Nothing was changed. */
@@ -85,15 +87,15 @@ public final class KindMove {
     /**
      * What a move did.
      *
-     * @param from    the kind the documents were
-     * @param to      the kind they are
+     * @param from    where the documents were
+     * @param to      where they are
      * @param modules their modules' nids
-     * @param files   the change sets written for them, none where the new kind's record is elsewhere
+     * @param files   the change sets written for them, none where a file is their record
      */
-    public record Moved(DataKind from, DataKind to, List<Long> modules, List<File> files) { }
+    public record Moved(Residence from, Residence to, List<Long> modules, List<File> files) { }
 
     /**
-     * Moves the documents of a scope to the kind of a parent.
+     * Moves the documents of a scope to the residence a parent gives them.
      *
      * @param scope  the documents, resolved just before
      * @param parent the new parent of their modules: the Shared module, the Local module or the File module
@@ -103,7 +105,7 @@ public final class KindMove {
      */
     public static Moved move(Scope scope, ConceptFacade parent, ConceptFacade author) {
         if (!(PrimitiveData.get() instanceof ScopeErasure erasure)) {
-            throw new Refused("This knowledge base cannot move data from one kind to another.");
+            throw new Refused("This knowledge base cannot share documents or make them local.");
         }
         return move(scope, parent, author, erasure::removeFromChangeSets, erasure::newChangeSet);
     }
@@ -115,32 +117,32 @@ public final class KindMove {
      * @param scope        the documents, resolved just before
      * @param parent       the new parent of their modules
      * @param author       who moves them
-     * @param remover      removes components' records, by their UUIDs, from the change sets of every kind but knowledge
-     * @param newChangeSet a new change-set file for a module's data, in the folder of its kind
+     * @param remover      removes components' records, by their UUIDs, from the change sets of every reach but ubiquitous
+     * @param newChangeSet a new change-set file for a module's data, in the folder of its reach
      * @return what was done
      * @throws Refused why nothing was changed
      */
     public static Moved move(Scope scope, ConceptFacade parent, ConceptFacade author,
                              Function<Set<UUID>, ScopeErasure.ChangeSetRemoval> remover, LongFunction<Optional<File>> newChangeSet) {
         if (!(PrimitiveData.get() instanceof ScopeErasure erasure)) {
-            throw new Refused("This knowledge base cannot move data from one kind to another.");
+            throw new Refused("This knowledge base cannot share documents or make them local.");
         }
         if (!PrimitiveData.get().hasPublicId(parent.publicId()) || EntityHandle.get(parent.nid()).entity().isEmpty()) {
             throw new Refused("This knowledge base does not have the " + parent.description()
                     + "; load the current starter set first.");
         }
-        DataKind to = ModuleKinds.resolve(parent.nid()).kind();
-        DataKind from = scope.kind();
+        Residence to = ModuleResidence.resolve(parent.nid()).residence();
+        Residence from = scope.residence();
         MutableLongSet members = LongSets.mutable.of(scope.members().toArray());
         MutableLongSet stamps = LongSets.mutable.of(scope.stamps().toArray());
         List<Long> modules = modules(scope, members);
         requireCommitted(scope);
         requireOutgoing(scope, members, stamps, to);
         requireIncoming(members, stamps, to, erasure);
-        if (from == to) {
+        if (from.equals(to)) {
             return new Moved(from, to, modules, List.of());
         }
-        // Out of the old kind's change sets first: what they hold is written again for the new kind, and the
+        // Out of the old reach's change sets first: what they hold is written again for the new one, and the
         // removal reads every folder.
         Set<UUID> uuids = new HashSet<>();
         for (long nid : members.toArray()) {
@@ -150,8 +152,8 @@ public final class KindMove {
             uuids.addAll(Arrays.asList(PrimitiveData.publicId(nid).asUuidArray()));
         }
         List<Long> moved = new ArrayList<>();
-        ConceptFacade old = from == DataKind.SHARED ? KernelConcept.SHARED_MODULE
-                : from == DataKind.FILE ? KernelConcept.FILE_MODULE : KernelConcept.LOCAL_MODULE;
+        ConceptFacade old = from.reach() == Reach.SHARED ? KernelConcept.SHARED_MODULE
+                : from.savedInFile() ? KernelConcept.FILE_MODULE : KernelConcept.LOCAL_MODULE;
         remover.apply(uuids);
         try {
             for (long module : modules) {
@@ -167,8 +169,8 @@ public final class KindMove {
         }
         // The scope again: stating the parent added a version and its STAMP.
         List<File> files = ScopeChangeSets.write(newChangeSet, scope.roots().toArray(), modules, to);
-        LOG.info("Moved {} module(s) from {} to {}: {} component(s), {} change set(s) written", modules.size(), from.word(),
-                to.word(), members.size(), files.size());
+        LOG.info("Moved {} module(s) from {} to {}: {} component(s), {} change set(s) written", modules.size(), from.data(),
+                to.data(), members.size(), files.size());
         return new Moved(from, to, List.copyOf(modules), files);
     }
 
@@ -202,8 +204,8 @@ public final class KindMove {
         }
     }
 
-    /** Every reference from the documents to data outside them must be one the new kind may make. */
-    private static void requireOutgoing(Scope scope, MutableLongSet members, MutableLongSet stamps, DataKind to) {
+    /** Every reference from the documents to data outside them must be one the new residence allows. */
+    private static void requireOutgoing(Scope scope, MutableLongSet members, MutableLongSet stamps, Residence to) {
         for (long member : scope.members().toArray()) {
             Entity<? extends EntityVersion> entity = EntityHandle.get(member).expectEntity();
             for (EntityVersion version : entity.versions()) {
@@ -211,32 +213,32 @@ public final class KindMove {
                     if (target == 0 || members.contains(target) || stamps.contains(target)) {
                         return;
                     }
-                    DataKind kind = EntityBoundaries.kindOf(target);
-                    if (!to.mayReferTo(kind)) {
-                        throw new Refused("It refers to " + kind.word() + " data outside it, " + words(target) + ", which "
-                                + to.word() + " data may not do.");
+                    Residence residence = EntityBoundaries.residenceOf(target);
+                    if (!to.mayReferTo(residence)) {
+                        throw new Refused("It refers to " + residence.data() + " outside it, " + words(target) + ", which "
+                                + to.data() + " may not do.");
                     }
                 });
             }
             if (entity instanceof SemanticEntity<?> semantic && !members.contains(semantic.patternNid())) {
-                DataKind kind = EntityBoundaries.kindOf(semantic.patternNid());
-                if (kind != DataKind.KNOWLEDGE && kind != to) {
-                    throw new Refused("Part of it is an element of " + words(semantic.patternNid()) + ", a pattern of " + kind.word() + " data.");
+                Residence pattern = EntityBoundaries.residenceOf(semantic.patternNid());
+                if (pattern.reach() != Reach.UBIQUITOUS && !pattern.equals(to)) {
+                    throw new Refused("Part of it is an element of " + words(semantic.patternNid()) + ", a pattern of " + pattern.data() + ".");
                 }
             }
         }
     }
 
-    /** Everything outside the documents that refers to them must be allowed to, once they are of the new kind. */
-    private static void requireIncoming(MutableLongSet members, MutableLongSet stamps, DataKind to, ScopeErasure erasure) {
+    /** Everything outside the documents that refers to them must be allowed to, once their residence changes. */
+    private static void requireIncoming(MutableLongSet members, MutableLongSet stamps, Residence to, ScopeErasure erasure) {
         LongConsumer check = referrer -> {
             if (members.contains(referrer) || stamps.contains(referrer) || Transaction.endedRecord(referrer)) {
                 return;
             }
-            DataKind kind = EntityBoundaries.kindOf(referrer);
-            if (!kind.mayReferTo(to)) {
-                throw new Refused(words(referrer) + ", which is " + kind.word() + " data, refers to it, and " + kind.word()
-                        + " data may not refer to " + to.word() + " data.");
+            Residence residence = EntityBoundaries.residenceOf(referrer);
+            if (!residence.mayReferTo(to)) {
+                throw new Refused(words(referrer) + ", which is " + residence.data() + ", refers to it, and " + residence.data()
+                        + " may not refer to " + to.data() + ".");
             }
         };
         EntityStore store = EntityStore.current();
@@ -259,7 +261,7 @@ public final class KindMove {
             throw new Refused("The module " + PrimitiveData.text(module) + " states no parent.");
         }
         ConceptFacade own = EntityProxy.Concept.make(PrimitiveData.text(module), PrimitiveData.publicId(module));
-        ModuleKinds.writeModule(own, parent, () -> {
+        ModuleResidence.writeModule(own, parent, () -> {
             try (StampedWriter writer = StampedWriter.open("move to " + parent.description(), State.ACTIVE, author, own,
                     KernelConcept.DEVELOPMENT_PATH)) {
                 LogicalExpressionBuilder leb = new LogicalExpressionBuilder();

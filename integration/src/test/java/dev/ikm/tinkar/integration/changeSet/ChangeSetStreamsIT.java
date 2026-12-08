@@ -23,9 +23,9 @@ import dev.ikm.tinkar.entity.Entity;
 import dev.ikm.tinkar.entity.EntityHandle;
 import dev.ikm.tinkar.entity.EntityVersion;
 import dev.ikm.tinkar.entity.boundary.CommitBoundary;
-import dev.ikm.tinkar.entity.boundary.DataKind;
+import dev.ikm.tinkar.entity.boundary.Residence;
 import dev.ikm.tinkar.entity.boundary.EntityBoundaries;
-import dev.ikm.tinkar.entity.boundary.ModuleKinds;
+import dev.ikm.tinkar.entity.boundary.ModuleResidence;
 import dev.ikm.tinkar.entity.changeset.ComponentTable;
 import dev.ikm.tinkar.entity.graph.DiTreeEntity;
 import dev.ikm.tinkar.entity.graph.adaptor.axiom.LogicalAxiom;
@@ -94,7 +94,7 @@ class ChangeSetStreamsIT {
     @AfterAll
     static void stop() {
         System.clearProperty(CommitBoundary.MODE_PROPERTY);
-        ModuleKinds.clear();
+        ModuleResidence.clear();
         EntityBoundaries.clear();
         TestHelper.stopDatabase();
     }
@@ -142,19 +142,19 @@ class ChangeSetStreamsIT {
     void aModuleWrittenUnderItselfNeverReachesTheKnowledgeFolder() throws Exception {
         ConceptFacade own = EntityProxy.Concept.make(PublicIds.newRandom());
         PublicId[] stamp = new PublicId[1];
-        ModuleKinds.writeModule(own, KernelConcept.FILE_MODULE, () -> {
+        ModuleResidence.writeModule(own, KernelConcept.FILE_MODULE, () -> {
             try (StampedWriter writer = writer(own, "a document's own module")) {
                 stamp[0] = writer.stamp().publicId();
                 written(writer.stamp().nid());
-                assertEquals(DataKind.FILE, ModuleKinds.resolve(own.nid()).kind(), "before anything states its parent");
+                assertEquals(Residence.SAVED_IN_FILE, ModuleResidence.resolve(own.nid()).residence(), "before anything states its parent");
                 written(writer.concept(own.publicId()));
-                assertEquals(DataKind.FILE, EntityBoundaries.kindOf(own.nid()), "its concept is file data at once");
+                assertEquals(Residence.SAVED_IN_FILE, EntityBoundaries.residenceOf(own.nid()), "its concept is file data at once");
                 written(writer.fullyQualifiedName(own.publicId(), "conversations/stamp.adoc"));
                 written(stateParent(writer, own, KernelConcept.FILE_MODULE));
                 writer.commit();
             }
         });
-        assertEquals(DataKind.FILE, ModuleKinds.resolve(own.nid()).kind(), "and afterwards, from its stated parent");
+        assertEquals(Residence.SAVED_IN_FILE, ModuleResidence.resolve(own.nid()).residence(), "and afterwards, from its stated parent");
 
         Path root = DATASTORE_ROOT.toPath();
         Set<PublicId> knowledge = carried(root.resolve(Path.of("changeSets", "src", "main", "resources")));
@@ -174,7 +174,7 @@ class ChangeSetStreamsIT {
         ConceptFacade own = EntityProxy.Concept.make(PublicIds.newRandom());
         String id = "[" + own.publicId().asUuidArray()[0] + "]";
         Path folder = DATASTORE_ROOT.toPath().resolve(ChangeSetWriterProvider.FILE_FOLDER);
-        ModuleKinds.writeModule(own, KernelConcept.FILE_MODULE, () -> {
+        ModuleResidence.writeModule(own, KernelConcept.FILE_MODULE, () -> {
             try (StampedWriter writer = writer(own, "a document's own module")) {
                 put(writer.stamp().nid());
                 awaitBegun(folder, id);                                   // the file is open, and the module has no name
@@ -206,18 +206,18 @@ class ChangeSetStreamsIT {
         ChangeSetWriterProvider.provider().save().get(1, TimeUnit.MINUTES);
         assertTrue(carried(file).containsAll(Set.of(a.module.publicId(), a.line)), "file data first");
 
-        dev.ikm.tinkar.entity.scope.KindMove.Refused alone = org.junit.jupiter.api.Assertions.assertThrows(
-                dev.ikm.tinkar.entity.scope.KindMove.Refused.class, () -> move(KernelConcept.SHARED_MODULE, b));
-        assertTrue(alone.getMessage().contains("refers to file data outside it"), alone.getMessage());
-        assertEquals(DataKind.FILE, ModuleKinds.resolve(b.module.nid()).kind(), "refused with nothing changed");
+        dev.ikm.tinkar.entity.scope.ReachMove.Refused alone = org.junit.jupiter.api.Assertions.assertThrows(
+                dev.ikm.tinkar.entity.scope.ReachMove.Refused.class, () -> move(KernelConcept.SHARED_MODULE, b));
+        assertTrue(alone.getMessage().contains("refers to local data saved in a file outside it"), alone.getMessage());
+        assertEquals(Residence.SAVED_IN_FILE, ModuleResidence.resolve(b.module.nid()).residence(), "refused with nothing changed");
         assertTrue(carried(file).contains(b.line), "its records are still there");
 
-        dev.ikm.tinkar.entity.scope.KindMove.Moved moved = move(KernelConcept.SHARED_MODULE, a, b);
-        assertEquals(DataKind.SHARED, moved.to());
+        dev.ikm.tinkar.entity.scope.ReachMove.Moved moved = move(KernelConcept.SHARED_MODULE, a, b);
+        assertEquals(Residence.SHARED, moved.to());
         assertEquals(2, moved.files().size(), "a file per module");
         for (Own own : List.of(a, b)) {
-            assertEquals(DataKind.SHARED, ModuleKinds.resolve(own.module.nid()).kind());
-            assertEquals(DataKind.SHARED, EntityBoundaries.kindOf(EntityHandle.get(own.line).expectEntity().nid()), "its lines move with it");
+            assertEquals(Residence.SHARED, ModuleResidence.resolve(own.module.nid()).residence());
+            assertEquals(Residence.SHARED, EntityBoundaries.residenceOf(EntityHandle.get(own.line).expectEntity().nid()), "its lines move with it");
             assertTrue(carried(shared).containsAll(Set.of(own.module.publicId(), own.pattern, own.root, own.line)), "in the shared folder");
             assertFalse(carried(file).contains(own.line), "and in the file folder no more");
         }
@@ -237,11 +237,11 @@ class ChangeSetStreamsIT {
         ChangeSetWriterProvider.provider().save().get(1, TimeUnit.MINUTES);
         assertTrue(carried(shared).contains(later), "what is written under it afterwards is shared too");
 
-        dev.ikm.tinkar.entity.scope.KindMove.Refused held = org.junit.jupiter.api.Assertions.assertThrows(
-                dev.ikm.tinkar.entity.scope.KindMove.Refused.class, () -> move(KernelConcept.FILE_MODULE, a));
+        dev.ikm.tinkar.entity.scope.ReachMove.Refused held = org.junit.jupiter.api.Assertions.assertThrows(
+                dev.ikm.tinkar.entity.scope.ReachMove.Refused.class, () -> move(KernelConcept.FILE_MODULE, a));
         assertTrue(held.getMessage().contains("refers to it"), "shared data still refers to a: " + held.getMessage());
         move(KernelConcept.FILE_MODULE, a, b);
-        assertEquals(DataKind.FILE, EntityBoundaries.kindOf(EntityHandle.get(a.line).expectEntity().nid()));
+        assertEquals(Residence.SAVED_IN_FILE, EntityBoundaries.residenceOf(EntityHandle.get(a.line).expectEntity().nid()));
         assertFalse(carried(shared).contains(a.line) || carried(shared).contains(later), "nothing of it in the shared folder");
     }
 
@@ -251,8 +251,8 @@ class ChangeSetStreamsIT {
         Own a = own("pending.adoc", null);
         try (StampedWriter writer = StampedWriter.open("pending", State.ACTIVE, KernelConcept.USER, a.module, KernelConcept.DEVELOPMENT_PATH)) {
             writer.semantic(a.line, a.pattern, a.root, "an edit not committed");
-            dev.ikm.tinkar.entity.scope.KindMove.Refused refused = org.junit.jupiter.api.Assertions.assertThrows(
-                    dev.ikm.tinkar.entity.scope.KindMove.Refused.class, () -> move(KernelConcept.SHARED_MODULE, a));
+            dev.ikm.tinkar.entity.scope.ReachMove.Refused refused = org.junit.jupiter.api.Assertions.assertThrows(
+                    dev.ikm.tinkar.entity.scope.ReachMove.Refused.class, () -> move(KernelConcept.SHARED_MODULE, a));
             assertTrue(refused.getMessage().contains("not yet committed"), refused.getMessage());
         }
     }
@@ -293,13 +293,13 @@ class ChangeSetStreamsIT {
                 module(writer, KernelConcept.SHARED_MODULE, "Shared module", KernelConcept.SOLOR_MODULE);
                 writer.commit();
             }
-            ModuleKinds.clear();
+            ModuleResidence.clear();
         }
     }
 
     private static Own own(String name, Own cites) {
         Own own = new Own(EntityProxy.Concept.make(PublicIds.newRandom()), PublicIds.newRandom(), PublicIds.newRandom(), PublicIds.newRandom());
-        ModuleKinds.writeModule(own.module, KernelConcept.FILE_MODULE, () -> {
+        ModuleResidence.writeModule(own.module, KernelConcept.FILE_MODULE, () -> {
             try (StampedWriter writer = writer(own.module, name)) {
                 put(writer.stamp().nid());
                 put(writer.concept(own.module.publicId()));
@@ -316,9 +316,9 @@ class ChangeSetStreamsIT {
         return own;
     }
 
-    private static dev.ikm.tinkar.entity.scope.KindMove.Moved move(ConceptFacade parent, Own... documents) {
+    private static dev.ikm.tinkar.entity.scope.ReachMove.Moved move(ConceptFacade parent, Own... documents) {
         long[] roots = java.util.Arrays.stream(documents).mapToLong(own -> EntityHandle.get(own.pattern).expectEntity().nid()).toArray();
-        return dev.ikm.tinkar.entity.scope.KindMove.move(dev.ikm.tinkar.entity.scope.Scope.of(roots), parent, KernelConcept.USER,
+        return dev.ikm.tinkar.entity.scope.ReachMove.move(dev.ikm.tinkar.entity.scope.Scope.of(roots), parent, KernelConcept.USER,
                 ChangeSetWriterProvider.provider()::removeComponents, ChangeSetWriterProvider.provider()::newChangeSet);
     }
 

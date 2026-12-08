@@ -39,11 +39,12 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Resolves a module's {@link DataKind} through the taxonomy, with inheritance: a module that is a
+ * Resolves a module's {@link Residence} through the taxonomy, with inheritance: a module that is a
  * kind of {@code KernelConcept.SHARED_MODULE} at any depth is shared, one that is a kind of
  * {@code KernelConcept.FILE_MODULE} is local data saved in a file, any other kind of
- * {@code KernelConcept.LOCAL_MODULE} is local, and every other module is knowledge
- * (IKE-Network/ike-issues#1313; design {@code design-2026-11-22-knowledge-shared-local}). The File
+ * {@code KernelConcept.LOCAL_MODULE} is local, and every other module is ubiquitous
+ * (IKE-Network/ike-issues#1313; design {@code design-2026-11-22-knowledge-shared-local}, its kinds
+ * made reaches by KEC on 2026-12-07). The File
  * module is a kind of the Local module in the starter set of 2026-11-22; in a store loaded with an
  * older one the two are separate parents, so reaching the File module is enough either way.
  *
@@ -53,31 +54,43 @@ import java.util.concurrent.ConcurrentHashMap;
  * time has no navigation until a classifier runs. Latest means the latest version in time,
  * uncommitted ones included, since a module may be written in the transaction being committed.
  *
- * <p>Resolutions are cached; a module's kind is fixed once data is written under it, which the
- * commit validator enforces, so a cached kind does not go stale for any module that matters.
+ * <p>Resolutions are cached; a module's residence is fixed once data is written under it, which the
+ * commit validator enforces, so a cached residence does not go stale for any module that matters.
  */
-public final class ModuleKinds {
+public final class ModuleResidence {
 
     /**
-     * A module's kind, and whether it reaches both the Shared module and the Local module, which
+     * A module's residence, and whether it reaches both the Shared module and the Local module, which
      * their disjointness forbids.
      *
-     * @param kind        the kind: shared, file or local when it reaches that parent, else knowledge
+     * @param residence   the residence: shared, local or saved in a file when it reaches that parent,
+     *                    else ubiquitous
      * @param conflicting whether it reaches both the Shared module and the Local module
      */
-    public record Resolution(DataKind kind, boolean conflicting) { }
+    public record Resolution(Residence residence, boolean conflicting) {
 
-    private static final Resolution KNOWLEDGE = new Resolution(DataKind.KNOWLEDGE, false);
+        /** @return the reach of the data written under the module */
+        public Reach reach() {
+            return residence.reach();
+        }
+
+        /** @return whether the data written under the module is saved in a file */
+        public boolean savedInFile() {
+            return residence.savedInFile();
+        }
+    }
+
+    private static final Resolution UBIQUITOUS = new Resolution(Residence.UBIQUITOUS, false);
     private static final ConcurrentHashMap<Long, Resolution> CACHE = new ConcurrentHashMap<>();
     /** The parent each module now being written under itself is about to state. */
     private static final ConcurrentHashMap<Long, Long> STATING = new ConcurrentHashMap<>();
     private static final int MAX_DEPTH = 64;
 
-    private ModuleKinds() {
+    private ModuleResidence() {
     }
 
     /**
-     * @return whether the store holds any of the parents; until one does, every module is knowledge
+     * @return whether the store holds any of the parents; until one does, every module is ubiquitous
      */
     public static boolean parentsPresent() {
         return PrimitiveData.get().hasPublicId(KernelConcept.FILE_MODULE.publicId())
@@ -86,24 +99,24 @@ public final class ModuleKinds {
     }
 
     /**
-     * Resolves a module's kind.
+     * Resolves a module's residence.
      *
      * @param moduleNid the module concept's nid
-     * @return its kind, and whether it reaches both the Shared module and the Local module
+     * @return its residence, and whether it reaches both the Shared module and the Local module
      */
     public static Resolution resolve(long moduleNid) {
         if (moduleNid == 0 || !parentsPresent()) {
-            return KNOWLEDGE;                            // not cached: a store may gain the parents later
+            return UBIQUITOUS;                           // not cached: a store may gain the parents later
         }
         Resolution cached = CACHE.get(moduleNid);
         if (cached != null) {
             return cached;
         }
         Resolution resolved = walk(moduleNid);
-        if (resolved != KNOWLEDGE || !parents(moduleNid).isEmpty()) {
+        if (resolved != UBIQUITOUS || !parents(moduleNid).isEmpty()) {
             // A module with no parent yet is being written, such as a document's own module before
-            // its parent is stated: knowledge for now, and not remembered, or another thread could read
-            // it as knowledge once it is file data (IKE-Network/ike-issues#1313).
+            // its parent is stated: ubiquitous for now, and not remembered, or another thread could read
+            // it as ubiquitous once it is saved in a file (IKE-Network/ike-issues#1313).
             CACHE.put(moduleNid, resolved);
         }
         return resolved;
@@ -111,16 +124,16 @@ public final class ModuleKinds {
 
     /**
      * Runs a write that creates a module under itself, as a document's own module is created, with the
-     * parent it is about to state known from its first record. A module's kind is read from its stated
+     * parent it is about to state known from its first record. A module's residence is read from its stated
      * parent, but its STAMP and its concept are stored before that parent can be, and each record goes to
      * a change set, and into the data-use index, as it is stored. Without this they are taken for
-     * knowledge: written to the change sets that are synced, and loaded from them when the store next
+     * ubiquitous data: written to the change sets that are synced, and loaded from them when the store next
      * opens, so a module came back, bare, after its document was dropped (IKE-Network/ike-issues#1313).
-     * Once the write ends the kind is read from what the store holds, whether it ended well or not.
+     * Once the write ends the residence is read from what the store holds, whether it ended well or not.
      *
      * <p>A write that states another parent for a module the store holds, which moves everything
-     * written under it to another kind, runs the same way: while it runs the module is of the new
-     * parent's kind alone, so what it writes goes where the rest is going.
+     * written under it to another residence, runs the same way: while it runs the module's residence is
+     * the new parent's alone, so what it writes goes where the rest is going.
      *
      * @param module the module's concept
      * @param parent the parent the write states, such as {@code KernelConcept.FILE_MODULE}
@@ -130,7 +143,7 @@ public final class ModuleKinds {
         long nid = EntityService.get().nidForConcept(module.publicId());
         STATING.put(nid, parent.nid());
         CACHE.remove(nid);
-        EntityBoundaries.clear();                        // what is written under the module takes its kind
+        EntityBoundaries.clear();                        // what is written under the module takes its residence
         try {
             write.run();
         } finally {
@@ -150,9 +163,10 @@ public final class ModuleKinds {
         long local = present(KernelConcept.LOCAL_MODULE.publicId()) ? KernelConcept.LOCAL_MODULE.nid() : Long.MIN_VALUE;
         long shared = present(KernelConcept.SHARED_MODULE.publicId()) ? KernelConcept.SHARED_MODULE.nid() : Long.MIN_VALUE;
         if (file == Long.MIN_VALUE && local == Long.MIN_VALUE && shared == Long.MIN_VALUE) {
-            return KNOWLEDGE;
+            return UBIQUITOUS;
         }
-        Set<DataKind> reached = EnumSet.noneOf(DataKind.class);
+        boolean reachedFile = false;
+        Set<Reach> reached = EnumSet.noneOf(Reach.class);
         MutableLongSet seen = new LongHashSet();
         Deque<long[]> work = new ArrayDeque<>();
         work.push(new long[] {moduleNid, 0});
@@ -163,27 +177,27 @@ public final class ModuleKinds {
                 continue;
             }
             if (nid == file) {
-                reached.add(DataKind.FILE);              // a kind of the Local module, so the walk stops here
+                reachedFile = true;                      // a kind of the Local module, so the walk stops here
+                reached.add(Reach.LOCAL);
                 continue;
             }
             if (nid == local) {
-                reached.add(DataKind.LOCAL);
+                reached.add(Reach.LOCAL);
                 continue;
             }
             if (nid == shared) {
-                reached.add(DataKind.SHARED);
+                reached.add(Reach.SHARED);
                 continue;
             }
             parents(nid).forEach(parent -> work.push(new long[] {parent, at[1] + 1}));
         }
-        boolean isLocal = reached.contains(DataKind.LOCAL) || reached.contains(DataKind.FILE);
-        if (reached.contains(DataKind.SHARED) && isLocal) {
-            return new Resolution(DataKind.LOCAL, true);
+        if (reached.contains(Reach.SHARED) && reached.contains(Reach.LOCAL)) {
+            return new Resolution(Residence.LOCAL, true);
         }
-        if (reached.contains(DataKind.FILE)) {
-            return new Resolution(DataKind.FILE, false);  // also a kind of the Local module, by another route
+        if (reachedFile) {
+            return new Resolution(Residence.SAVED_IN_FILE, false);  // also a kind of the Local module, by another route
         }
-        return reached.isEmpty() ? KNOWLEDGE : new Resolution(reached.iterator().next(), false);
+        return reached.isEmpty() ? UBIQUITOUS : new Resolution(Residence.of(reached.iterator().next()), false);
     }
 
     private static boolean present(dev.ikm.tinkar.common.id.PublicId id) {
@@ -199,7 +213,7 @@ public final class ModuleKinds {
         Long stating = STATING.get(conceptNid);
         if (stating != null) {
             parents.add(stating);
-            return parents;                              // not what it states now, when it is moving to another kind
+            return parents;                              // not what it states now, when it is moving to another residence
         }
         EntityService.get().semanticsForComponentOfPattern(conceptNid, KernelPattern.EL_PLUS_PLUS_STATED_AXIOMS_PATTERN.nid())
                 .forEach(semantic -> {

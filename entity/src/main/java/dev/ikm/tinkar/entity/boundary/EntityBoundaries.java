@@ -28,33 +28,33 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The {@link DataKind} of components (IKE-Network/ike-issues#1313). A component's kind is its
- * <em>birth kind</em>: the kind of the module its first version was written under. A pattern's
- * kind bounds its elements: every element of a shared or local pattern is of that kind, while a
- * knowledge pattern may hold elements of any kind, such as the names of a local pattern, each of
- * the kind of its own first version.
+ * The {@link Residence} of components, and so their {@link Reach} (IKE-Network/ike-issues#1313). A
+ * component's residence is its <em>birth residence</em>: the residence of the module its first version
+ * was written under. A pattern's residence bounds its elements: every element of a shared or local
+ * pattern resides where the pattern does, while a ubiquitous pattern may hold elements of any residence,
+ * such as the names of a local pattern, each residing where its own first version does.
  */
 public final class EntityBoundaries {
 
-    private static final ConcurrentHashMap<Long, DataKind> BIRTH = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, Residence> BIRTH = new ConcurrentHashMap<>();
     private static final int CACHE_LIMIT = 500_000;
 
     private EntityBoundaries() {
     }
 
-    /** Forgets every cached birth kind. */
+    /** Forgets every cached birth residence. */
     public static void clear() {
         BIRTH.clear();
     }
 
     /**
-     * The kind of the module a STAMP names.
+     * The residence of the module a STAMP names.
      *
      * @param stampNid the STAMP's nid
-     * @return the module's resolution, knowledge when the STAMP cannot be read
+     * @return the module's resolution, ubiquitous when the STAMP cannot be read
      */
-    public static ModuleKinds.Resolution stampKind(long stampNid) {
-        return ModuleKinds.resolve(moduleOf(stampNid));
+    public static ModuleResidence.Resolution stampResidence(long stampNid) {
+        return ModuleResidence.resolve(moduleOf(stampNid));
     }
 
     /**
@@ -78,25 +78,25 @@ public final class EntityBoundaries {
     }
 
     /**
-     * A component's birth kind: the kind of the module of its first version in time. A component
-     * every version of which is uncommitted is born in the transaction being committed.
+     * A component's birth residence: the residence of the module of its first version in time. A
+     * component every version of which is uncommitted is born in the transaction being committed.
      *
      * @param nid the component's nid
-     * @return its kind, knowledge when it cannot be read
+     * @return its residence, ubiquitous when it cannot be read
      */
-    public static DataKind birthKind(long nid) {
-        DataKind cached = BIRTH.get(nid);
+    public static Residence birthResidence(long nid) {
+        Residence cached = BIRTH.get(nid);
         if (cached != null) {
             return cached;
         }
         Optional<? extends Entity<? extends EntityVersion>> held = read(nid);
         if (held.isEmpty()) {
-            return DataKind.KNOWLEDGE;
+            return Residence.UBIQUITOUS;
         }
         if (held.get() instanceof StampEntity<?>) {
-            // A STAMP is of the kind of the module it names: a git document's commit is file data, so
-            // knowledge commenting on it refers to file data (IKE-Network/ike-issues#1355).
-            return stampKind(nid).kind();
+            // A STAMP resides where the module it names does: a git document's commit is saved in a file,
+            // so ubiquitous data commenting on it refers to data saved in a file (IKE-Network/ike-issues#1355).
+            return stampResidence(nid).residence();
         }
         EntityVersion first = null;
         for (EntityVersion version : held.get().versions()) {
@@ -108,40 +108,62 @@ public final class EntityBoundaries {
             }
         }
         if (first == null) {
-            return DataKind.KNOWLEDGE;
+            return Residence.UBIQUITOUS;
         }
-        DataKind kind = stampKind(first.stampNid()).kind();
+        Residence residence = stampResidence(first.stampNid()).residence();
         if (first.time() != Long.MAX_VALUE) {          // a committed birth never changes
             if (BIRTH.size() > CACHE_LIMIT) {
                 BIRTH.clear();
             }
-            BIRTH.put(nid, kind);
+            BIRTH.put(nid, residence);
         }
-        return kind;
+        return residence;
     }
 
     /**
-     * The kind a reference to a component leads into: the component's birth kind.
+     * Where a reference to a component leads: the component's birth residence, or its pattern's when
+     * that pattern is shared or local.
      *
      * @param nid the referenced component's nid
-     * @return its kind
+     * @return its residence
      */
-    public static DataKind kindOf(long nid) {
+    public static Residence residenceOf(long nid) {
         java.util.OptionalLong keyedUnder = patternFromNid(nid);
         if (keyedUnder.isPresent()) {
-            // The layout carries the pattern in the nid: its kind, cached by the pattern's nid,
+            // The layout carries the pattern in the nid: its residence, cached by the pattern's nid,
             // answers without reading the element (IKE-Network/ike-issues#1313).
-            DataKind patternKind = birthKind(keyedUnder.getAsLong());
-            return patternKind != DataKind.KNOWLEDGE ? patternKind : birthKind(nid);
+            Residence pattern = birthResidence(keyedUnder.getAsLong());
+            return pattern.reach() != Reach.UBIQUITOUS ? pattern : birthResidence(nid);
         }
         Optional<? extends Entity<? extends EntityVersion>> held = read(nid);
         if (held.isPresent() && held.get() instanceof SemanticEntity<?> semantic) {
-            DataKind patternKind = birthKind(semantic.patternNid());
-            if (patternKind != DataKind.KNOWLEDGE) {
-                return patternKind;                      // a shared or local pattern's elements are all of its kind
+            Residence pattern = birthResidence(semantic.patternNid());
+            if (pattern.reach() != Reach.UBIQUITOUS) {
+                return pattern;                          // a shared or local pattern's elements all reside where it does
             }
         }
-        return birthKind(nid);
+        return birthResidence(nid);
+    }
+
+    /**
+     * How far a component travels: the reach of its {@linkplain #residenceOf residence}.
+     *
+     * @param nid the component's nid
+     * @return its reach
+     */
+    public static Reach reachOf(long nid) {
+        return residenceOf(nid).reach();
+    }
+
+    /**
+     * Whether a component is local data saved in a file outside the knowledge base, so that Komet's copy
+     * of it is read from the file and dropped when the knowledge base next opens.
+     *
+     * @param nid the component's nid
+     * @return whether its {@linkplain #residenceOf residence} is saved in a file
+     */
+    public static boolean savedInFile(long nid) {
+        return residenceOf(nid).savedInFile();
     }
 
     /**

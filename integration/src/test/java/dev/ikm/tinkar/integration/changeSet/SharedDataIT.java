@@ -21,13 +21,13 @@ import dev.ikm.tinkar.common.service.PrimitiveData;
 import dev.ikm.tinkar.common.util.io.FileUtil;
 import dev.ikm.tinkar.entity.EntityHandle;
 import dev.ikm.tinkar.entity.EntityService;
-import dev.ikm.tinkar.entity.boundary.DataKind;
+import dev.ikm.tinkar.entity.boundary.Residence;
 import dev.ikm.tinkar.entity.boundary.EntityBoundaries;
-import dev.ikm.tinkar.entity.boundary.ModuleKinds;
+import dev.ikm.tinkar.entity.boundary.ModuleResidence;
 import dev.ikm.tinkar.entity.graph.DiTreeEntity;
 import dev.ikm.tinkar.entity.graph.adaptor.axiom.LogicalAxiom;
 import dev.ikm.tinkar.entity.graph.adaptor.axiom.LogicalExpressionBuilder;
-import dev.ikm.tinkar.entity.scope.KindMove;
+import dev.ikm.tinkar.entity.scope.ReachMove;
 import dev.ikm.tinkar.entity.scope.Scope;
 import dev.ikm.tinkar.entity.scope.ScopeOperations;
 import dev.ikm.tinkar.entity.scope.SharedFolder;
@@ -90,7 +90,7 @@ class SharedDataIT {
 
     @AfterAll
     static void stop() {
-        ModuleKinds.clear();
+        ModuleResidence.clear();
         EntityBoundaries.clear();
         TestHelper.stopDatabase();
     }
@@ -101,7 +101,7 @@ class SharedDataIT {
      */
     @BeforeEach
     void shareAndForget() throws Exception {
-        ModuleKinds.writeModule(module, KernelConcept.FILE_MODULE, () -> {
+        ModuleResidence.writeModule(module, KernelConcept.FILE_MODULE, () -> {
             try (StampedWriter writer = StampedWriter.open("notes/a.adoc", State.ACTIVE, KernelConcept.USER, module, KernelConcept.DEVELOPMENT_PATH)) {
                 writer.concept(module.publicId());
                 writer.fullyQualifiedName(module.publicId(), "notes/a.adoc");
@@ -119,13 +119,13 @@ class SharedDataIT {
         });
         other = Files.createDirectories(folders.resolve("other"));
         shared = Files.createDirectories(SharedFolder.of(other));
-        KindMove.Moved moved = KindMove.move(Scope.of(nid(pattern)), KernelConcept.SHARED_MODULE, KernelConcept.USER,
+        ReachMove.Moved moved = ReachMove.move(Scope.of(nid(pattern)), KernelConcept.SHARED_MODULE, KernelConcept.USER,
                 _ -> dev.ikm.tinkar.common.service.ScopeErasure.ChangeSetRemoval.NONE,
                 _ -> Optional.of(shared.resolve("notes-a.adoc [" + uuid() + "] Author 20261123T100000PST abc ike-cs.zip").toFile()));
         assertEquals(1, moved.files().size());
         ScopeOperations.delete(SharedFolder.scopeOf(nid(module.publicId())));
         assertFalse(present(line) || present(module.publicId()), "as if it had never been here");
-        ModuleKinds.clear();
+        ModuleResidence.clear();
         EntityBoundaries.clear();
     }
 
@@ -135,7 +135,7 @@ class SharedDataIT {
         if (present(module.publicId())) {
             ScopeOperations.delete(SharedFolder.scopeOf(nid(module.publicId())));
         }
-        ModuleKinds.clear();
+        ModuleResidence.clear();
         EntityBoundaries.clear();
     }
 
@@ -144,7 +144,7 @@ class SharedDataIT {
         int registered = Registry.loadedChecksums().size();
         ChangeSetLoad.Report report = load();
         assertEquals(1, report.loaded().size(), report.markdown());
-        assertEquals(DataKind.SHARED, EntityBoundaries.kindOf(nid(line)), "shared here too");
+        assertEquals(Residence.SHARED, EntityBoundaries.residenceOf(nid(line)), "shared here too");
         assertEquals(registered, Registry.loadedChecksums().size(), "the registry is knowledge, and the file is named for the document");
         assertTrue(Files.readString(other.resolve("loadedChangeSets.tsv")).contains("notes-a.adoc"), "remembered here instead");
         assertEquals(0, load().loaded().size(), "loaded once");
@@ -175,7 +175,7 @@ class SharedDataIT {
         assertEquals(1, SharedFolder.unmark(shared, uuid()));                            // shared again
         assertEquals(1, load().loaded().size(), "the same file loads again, since the knowledge base does not hold it");
         assertTrue(present(line));
-        assertEquals(DataKind.SHARED, EntityBoundaries.kindOf(nid(line)));
+        assertEquals(Residence.SHARED, EntityBoundaries.residenceOf(nid(line)));
     }
 
     @Test
@@ -191,7 +191,7 @@ class SharedDataIT {
         assertEquals(1, applied.keptLocal().size(), applied.sentences().toString());
         assertTrue(applied.sentences().getFirst().contains("kept here as local data"), applied.sentences().toString());
         assertTrue(present(line));
-        assertEquals(DataKind.LOCAL, EntityBoundaries.kindOf(nid(line)));
+        assertEquals(Residence.LOCAL, EntityBoundaries.residenceOf(nid(line)));
         assertFalse(Files.exists(own), "and it is out of the folder");
         assertEquals(List.of(), SharedFolder.apply(shared, KernelConcept.USER).sentences(), "done once");
     }
@@ -208,7 +208,7 @@ class SharedDataIT {
         assertEquals(List.of(), applied.removed(), applied.sentences().toString());
         assertEquals(1, applied.keptLocal().size(), applied.sentences().toString());
         assertTrue(present(line));
-        assertEquals(DataKind.LOCAL, EntityBoundaries.kindOf(nid(line)));
+        assertEquals(Residence.LOCAL, EntityBoundaries.residenceOf(nid(line)));
     }
 
     @Test
@@ -232,7 +232,7 @@ class SharedDataIT {
 
     /** Writes a document's own module: its concept, its name and the parent it states. */
     static void writeModule(ConceptFacade module, String name, ConceptFacade parent) {
-        ModuleKinds.writeModule(module, parent, () -> {
+        ModuleResidence.writeModule(module, parent, () -> {
             try (StampedWriter writer = StampedWriter.open(name, State.ACTIVE, KernelConcept.USER, module, KernelConcept.DEVELOPMENT_PATH)) {
                 writer.concept(module.publicId());
                 writer.fullyQualifiedName(module.publicId(), name);
