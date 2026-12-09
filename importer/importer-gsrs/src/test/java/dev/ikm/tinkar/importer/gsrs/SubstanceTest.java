@@ -19,6 +19,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.ikm.tinkar.common.util.uuid.UuidT5Generator;
 import dev.ikm.tinkar.importer.ImportException;
+import dev.ikm.tinkar.importer.gsrs.GsrsTerms.KnownSource;
 import dev.ikm.tinkar.importer.gsrs.GsrsTerms.Shared;
 import org.junit.jupiter.api.Test;
 
@@ -257,6 +258,26 @@ class SubstanceTest {
         assertFalse(GsrsTerms.codeSystemUuid(namespace, "RXCUI").equals(GsrsTerms.codeSystemUuid(namespace, "CAS")));
         for (Shared shared : Shared.values()) {
             assertFalse(shared.uuid(namespace).equals(GsrsTerms.codeSystemUuid(namespace, "RXCUI")), shared.name());
+        }
+    }
+
+    @Test
+    void writesRxcuisUnderRxNormsRxcuiSource() {
+        KnownSource rxcui = KnownSource.ofCodeSystem("RXCUI").orElseThrow();
+        assertEquals(UUID.fromString("edcf08eb-f5c1-4893-9a51-53a9d8201d8f"), rxcui.uuid(),
+                "the RxNorm importer's RXCUI_IDENTIFIER, from its starter data");
+        assertEquals("RxNorm Concept Unique Identifier", rxcui.fullyQualifiedName());
+        assertEquals(UUID.fromString("f67a5f86-6982-412e-b96c-2e99be52b7e2"), rxcui.fullyQualifiedNameUuid());
+        assertEquals("RxCUI", rxcui.regularName());
+        assertEquals(UUID.fromString("566db3fd-2b99-4a61-8753-aed4a06544c7"), rxcui.regularNameUuid());
+        assertFalse(rxcui.uuid().equals(GsrsTerms.codeSystemUuid(UUID.fromString(GsrsTerms.DEFAULT_NAMESPACE), "RXCUI")),
+                "not the source GSRS would mint");
+    }
+
+    @Test
+    void mintsItsOwnSourceForEveryOtherCodeSystem() {
+        for (String system : List.of("CAS", "NCI_THESAURUS", "rxcui", "RXCUI ")) {
+            assertEquals(Optional.empty(), KnownSource.ofCodeSystem(system), system);
         }
     }
 

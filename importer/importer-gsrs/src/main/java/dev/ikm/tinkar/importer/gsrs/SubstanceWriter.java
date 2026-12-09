@@ -21,6 +21,7 @@ import dev.ikm.tinkar.entity.builder.ActiveStamp;
 import dev.ikm.tinkar.entity.builder.Stamp;
 import dev.ikm.tinkar.importer.ImportException;
 import dev.ikm.tinkar.importer.StoreWriter;
+import dev.ikm.tinkar.importer.gsrs.GsrsTerms.KnownSource;
 import dev.ikm.tinkar.importer.gsrs.GsrsTerms.Shared;
 import dev.ikm.tinkar.terms.ConceptFacade;
 import dev.ikm.tinkar.terms.EntityProxy;
@@ -45,7 +46,8 @@ import java.util.UUID;
  * the root, a concept per substance class under Substance, and the UNII and GSRS UUID identifier
  * and GSRS code name identifier sources under Identifier Source. Each is named by a fully qualified
  * and a regular name. An identifier source per GSRS code system is written, the same way, before
- * the first code in it.
+ * the first code in it; a code system another knowledge base already has a source for (a
+ * {@link KnownSource}, such as RxNorm's RxCUI) is written under that source instead.
  *
  * <p>Per substance: a concept, named in full by the name GSRS shows it by with the semantic tag
  * {@code (GSRS substance)} and by that name alone (preferred); also named by each of its
@@ -199,15 +201,35 @@ final class SubstanceWriter {
         }
     }
 
-    /** A code system's identifier source, written before its first code. */
+    /**
+     * A code system's identifier source, written before its first code: the source another
+     * knowledge base defines, if it is a {@link KnownSource}, else one of GSRS's own.
+     */
     private ConceptFacade codeSystem(String system) {
-        return codeSystems.computeIfAbsent(system, name -> {
-            UUID uuid = GsrsTerms.codeSystemUuid(namespace, name);
-            long nid = writer.concept(stamp, PublicIds.of(uuid));
-            describe(nid, uuid, name + " (GSRS)", name);
-            writer.statedParent(stamp, PublicIds.of(uuid), KernelConcept.IDENTIFIER_SOURCE.publicId());
-            return EntityProxy.Concept.make(name + " (GSRS)", PublicIds.of(uuid));
-        });
+        return codeSystems.computeIfAbsent(system, name -> KnownSource.ofCodeSystem(name)
+                .map(this::knownSource)
+                .orElseGet(() -> {
+                    UUID uuid = GsrsTerms.codeSystemUuid(namespace, name);
+                    long nid = writer.concept(stamp, PublicIds.of(uuid));
+                    describe(nid, uuid, name + " (GSRS)", name);
+                    writer.statedParent(stamp, PublicIds.of(uuid), KernelConcept.IDENTIFIER_SOURCE.publicId());
+                    return EntityProxy.Concept.make(name + " (GSRS)", PublicIds.of(uuid));
+                }));
+    }
+
+    /**
+     * A source another knowledge base defines, written as it is there: its identity, and its names
+     * under their identities there, so a store holding both names it once. Stated under Identifier
+     * Source in GSRS's own axiom, which leaves the other knowledge base's axiom as it is.
+     */
+    private ConceptFacade knownSource(KnownSource source) {
+        long nid = writer.concept(stamp, PublicIds.of(source.uuid()));
+        writer.describe(stamp, nid, source.fullyQualifiedNameUuid(), source.fullyQualifiedName(),
+                KernelConcept.FULLY_QUALIFIED_NAME_DESCRIPTION_TYPE);
+        writer.describe(stamp, nid, source.regularNameUuid(), source.regularName(),
+                KernelConcept.REGULAR_NAME_DESCRIPTION_TYPE);
+        writer.statedParent(stamp, PublicIds.of(source.uuid()), KernelConcept.IDENTIFIER_SOURCE.publicId());
+        return EntityProxy.Concept.make(source.fullyQualifiedName(), PublicIds.of(source.uuid()));
     }
 
     private void describe(long nid, UUID uuid, String fullyQualifiedName, String regularName) {

@@ -29,7 +29,8 @@ import java.util.UUID;
  * The identities the GSRS importer mints, and the starter-set concepts it states them under.
  * Every identity is a type 5 UUID: the importer's own concepts (its module, author, roots, the
  * substance classes, and its identifier sources) from the namespace and a {@code shared|} key, an
- * identifier source per GSRS code system from the namespace and the system's name, a substance
+ * identifier source per GSRS code system from the namespace and the system's name (unless another
+ * knowledge base already defines it: a {@link KnownSource}, which keeps its identity), a substance
  * from the namespace and the UUID GSRS gives it, and each of a substance's semantics from the
  * substance's UUID and a word naming the semantic (with the UUID GSRS gives a name or code). So a second import of the same origin
  * writes nothing new, and two releases agree on every substance they share: GSRS keeps a
@@ -192,7 +193,107 @@ public final class GsrsTerms {
     }
 
     /**
+     * An identifier source another knowledge base already defines, under which GSRS's codes in one
+     * code system are written instead of under a source of GSRS's own, so the same code from both
+     * knowledge bases is the same identifier. GSRS writes the source too, with its identity, the
+     * names it has there and the identities of those names, so a store holding GSRS alone resolves
+     * it and a store holding both has it named once. GSRS states it under Identifier Source, in an
+     * axiom of its own: the other knowledge base's axiom is left as it is.
+     *
+     * <p>For now these live where the other knowledge base defines them; when the shared identifier
+     * sources move to the starter set they keep their identities, and GSRS stops writing them.
+     */
+    public enum KnownSource {
+        /**
+         * RxNorm's RxCUI, as the RxNorm importer's starter data defines it (under RxNorm Model
+         * Concept there).
+         */
+        RXCUI("RXCUI", "edcf08eb-f5c1-4893-9a51-53a9d8201d8f",
+                "RxNorm Concept Unique Identifier", "f67a5f86-6982-412e-b96c-2e99be52b7e2",
+                "RxCUI", "566db3fd-2b99-4a61-8753-aed4a06544c7");
+
+        private final String codeSystem;
+        private final UUID uuid;
+        private final String fullyQualifiedName;
+        private final UUID fullyQualifiedNameUuid;
+        private final String regularName;
+        private final UUID regularNameUuid;
+
+        KnownSource(String codeSystem, String uuid, String fullyQualifiedName, String fullyQualifiedNameUuid,
+                    String regularName, String regularNameUuid) {
+            this.codeSystem = codeSystem;
+            this.uuid = UUID.fromString(uuid);
+            this.fullyQualifiedName = fullyQualifiedName;
+            this.fullyQualifiedNameUuid = UUID.fromString(fullyQualifiedNameUuid);
+            this.regularName = regularName;
+            this.regularNameUuid = UUID.fromString(regularNameUuid);
+        }
+
+        /**
+         * The source GSRS's codes in a code system are written under, if another knowledge base
+         * defines it.
+         *
+         * @param codeSystem the code system, as GSRS names it
+         * @return the known source, or empty when GSRS mints its own
+         */
+        public static Optional<KnownSource> ofCodeSystem(String codeSystem) {
+            for (KnownSource source : values()) {
+                if (source.codeSystem.equals(codeSystem)) {
+                    return Optional.of(source);
+                }
+            }
+            return Optional.empty();
+        }
+
+        /**
+         * The source's UUID, as the other knowledge base gives it.
+         *
+         * @return the UUID
+         */
+        public UUID uuid() {
+            return uuid;
+        }
+
+        /**
+         * Its fully qualified name there.
+         *
+         * @return the name
+         */
+        public String fullyQualifiedName() {
+            return fullyQualifiedName;
+        }
+
+        /**
+         * The UUID of that name's description there.
+         *
+         * @return the UUID
+         */
+        public UUID fullyQualifiedNameUuid() {
+            return fullyQualifiedNameUuid;
+        }
+
+        /**
+         * Its regular name there.
+         *
+         * @return the name
+         */
+        public String regularName() {
+            return regularName;
+        }
+
+        /**
+         * The UUID of that name's description there.
+         *
+         * @return the UUID
+         */
+        public UUID regularNameUuid() {
+            return regularNameUuid;
+        }
+    }
+
+    /**
      * The UUID of a GSRS code system's identifier source: {@code T5(namespace, "code system|" + system)}.
+     * Not used for a {@linkplain KnownSource known source}.
      *
      * @param namespace the import's namespace
      * @param system    the code system, as GSRS names it ({@code CAS}, {@code RXCUI}, ...)
