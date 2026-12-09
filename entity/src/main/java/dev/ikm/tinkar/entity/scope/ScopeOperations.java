@@ -28,9 +28,10 @@ import dev.ikm.tinkar.entity.EntityRecordFactory;
 import dev.ikm.tinkar.entity.EntityService;
 import dev.ikm.tinkar.entity.EntityVersion;
 import dev.ikm.tinkar.entity.StampEntity;
-import dev.ikm.tinkar.entity.boundary.DataKind;
 import dev.ikm.tinkar.entity.boundary.EntityBoundaries;
-import dev.ikm.tinkar.entity.boundary.ModuleKinds;
+import dev.ikm.tinkar.entity.boundary.ModuleResidence;
+import dev.ikm.tinkar.entity.boundary.Residence;
+import dev.ikm.tinkar.entity.boundary.Reach;
 import dev.ikm.tinkar.entity.load.LoadEntitiesFromProtobufFile;
 import org.eclipse.collections.api.factory.primitive.LongLists;
 import org.eclipse.collections.api.factory.primitive.LongSets;
@@ -60,8 +61,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Export, import, delete and archive of a {@link Scope} (IKE-Network/ike-issues#1313; design
  * {@code design-2026-10-20-instance-data}, "Scope operations"). Export writes the scope's STAMPs,
- * concepts, patterns and semantics as a change set, with a manifest naming the knowledge it
- * references, its kind and the modules it is written under. Import checks all three against the
+ * concepts, patterns and semantics as a change set, with a manifest naming the ubiquitous data it
+ * references, its residence and the modules it is written under. Import checks all three against the
  * target store before loading anything, and that the store does not hold the scope already; the
  * store allocates fresh nids, since public ids carry identity and nids are local; delete
  * erases a closed scope and collects the STAMPs nothing else is written under; archive is export
@@ -108,7 +109,7 @@ public final class ScopeOperations {
      *
      * @param file       the change set
      * @param counts     the components written
-     * @param references the knowledge components the scope references, which the manifest names
+     * @param references the ubiquitous components the scope references, which the manifest names
      */
     public record Exported(File file, EntityCountSummary counts, int references) { }
 
@@ -141,14 +142,14 @@ public final class ScopeOperations {
         }
         entries.keySet().forEach(ScopeOperations::requireSimpleName);
         EntityCountSummary counts = ScopeChangeSets.write(file, scope);
-        StringBuilder manifest = new StringBuilder(KIND).append(scope.kind().word()).append('\n');
+        StringBuilder manifest = new StringBuilder(KIND).append(scope.residence().recordedName()).append('\n');
         for (long root : scope.roots().toArray()) {
             manifest.append(ROOT).append(uuids(PrimitiveData.publicId(root))).append('\n');
         }
         for (long module : modulesOf(scope)) {
             manifest.append(scope.members().contains(module) ? OWN_MODULE : MODULE).append(uuids(PrimitiveData.publicId(module))).append('\n');
         }
-        for (long reference : scope.knowledge().toArray()) {
+        for (long reference : scope.ubiquitous().toArray()) {
             manifest.append(REFERENCE).append(uuids(PrimitiveData.publicId(reference))).append('\n');
         }
         try (FileSystem zip = FileSystems.newFileSystem(URI.create("jar:" + file.toURI()), Map.of())) {
@@ -163,15 +164,15 @@ public final class ScopeOperations {
         } catch (IOException e) {
             throw new UncheckedIOException("Writing the scope manifest into " + file + " failed", e);
         }
-        return new Exported(file, counts, scope.knowledge().size());
+        return new Exported(file, counts, scope.ubiquitous().size());
     }
 
-    /** The modules a scope is written under that are of its kind, whether or not they are part of it. */
+    /** The modules a scope is written under that are not ubiquitous, whether or not they are part of it. */
     private static List<Long> modulesOf(Scope scope) {
         List<Long> modules = new ArrayList<>();
         for (long stamp : scope.stamps().toArray()) {
             long module = EntityBoundaries.moduleOf(stamp);
-            if (EntityBoundaries.stampKind(stamp).kind() != DataKind.KNOWLEDGE && !modules.contains(module)) {
+            if (EntityBoundaries.stampResidence(stamp).reach() != Reach.UBIQUITOUS && !modules.contains(module)) {
                 modules.add(module);
             }
         }
@@ -189,13 +190,13 @@ public final class ScopeOperations {
     /**
      * What an import loaded.
      *
-     * @param kind       the scope's kind, as the manifest names it
+     * @param residence  where the scope's data is, as the manifest names it
      * @param roots      the scope's roots
      * @param counts     the components loaded
      * @param replaced   whether a copy this store had was removed first
      * @param changeSets the change sets written to the store's own folders, so they hold the scope too
      */
-    public record Imported(DataKind kind, List<PublicId> roots, EntityCountSummary counts, boolean replaced, List<File> changeSets) { }
+    public record Imported(Residence residence, List<PublicId> roots, EntityCountSummary counts, boolean replaced, List<File> changeSets) { }
 
     /** Why a scope was not imported, in words for the person who asked. Nothing was changed. */
     public static class ImportRefused extends IllegalStateException {
@@ -230,14 +231,14 @@ public final class ScopeOperations {
     /**
      * An exported scope's manifest, with what was exported beside the components.
      *
-     * @param kind       the scope's kind, or {@code null} when the file does not name one
+     * @param residence  where the scope's data is, or {@code null} when the file does not name it
      * @param roots      its roots
      * @param modules    the modules it is written under that the target store must hold
      * @param ownModules the modules it is written under that are part of it
-     * @param references the knowledge it references
+     * @param references the ubiquitous data it references
      * @param entries    what was exported beside the components, by simple file name
      */
-    public record Manifest(DataKind kind, List<PublicId> roots, List<PublicId> modules, List<PublicId> ownModules,
+    public record Manifest(Residence residence, List<PublicId> roots, List<PublicId> modules, List<PublicId> ownModules,
                            List<PublicId> references, Map<String, byte[]> entries) { }
 
     /**
@@ -260,7 +261,7 @@ public final class ScopeOperations {
      * @throws IllegalArgumentException when the file has none
      */
     public static Manifest manifest(File file) {
-        DataKind kind = null;
+        Residence residence = null;
         List<PublicId> roots = new ArrayList<>();
         List<PublicId> modules = new ArrayList<>();
         List<PublicId> ownModules = new ArrayList<>();
@@ -273,8 +274,9 @@ public final class ScopeOperations {
             }
             for (String line : Files.readAllLines(entry, StandardCharsets.UTF_8)) {
                 if (line.startsWith(KIND)) {
-                    // A scope exported before 2026-11-22 names its kind instance or ephemeral.
-                    kind = DataKind.named(line.substring(KIND.length())).orElse(null);
+                    // A scope exported before 2026-11-22 names its kind instance or ephemeral, and one
+                    // before 2026-12-07 knowledge, shared, local or file.
+                    residence = Residence.named(line.substring(KIND.length())).orElse(null);
                 } else if (line.startsWith(ROOT)) {
                     roots.add(publicId(line.substring(ROOT.length())));
                 } else if (line.startsWith(MODULE)) {
@@ -296,15 +298,15 @@ public final class ScopeOperations {
         } catch (IOException e) {
             throw new UncheckedIOException("Reading the scope manifest of " + file + " failed", e);
         }
-        return new Manifest(kind, List.copyOf(roots), List.copyOf(modules), List.copyOf(ownModules), List.copyOf(references),
+        return new Manifest(residence, List.copyOf(roots), List.copyOf(modules), List.copyOf(ownModules), List.copyOf(references),
                 java.util.Collections.unmodifiableMap(entries));
     }
 
     /**
      * Checks that an exported scope can be imported into the open store as it stands, and reads
-     * nothing in. Every component it references must be here. Its kind must be the kind of its
-     * modules here, so that a store whose starter set does not have the parent modules, or whose
-     * modules have other parents, never takes it for knowledge, which could not be removed as a
+     * nothing in. Every component it references must be here. Its residence must be its modules'
+     * residence here, so that a store whose starter set does not have the parent modules, or whose
+     * modules have other parents, never takes it for ubiquitous data, which could not be removed as a
      * group again. It must not be here already.
      *
      * @param manifest the file's manifest
@@ -313,16 +315,16 @@ public final class ScopeOperations {
      * @throws ImportRefused             any other reason it cannot be imported
      */
     public static void check(Manifest manifest) {
-        if (manifest.kind() == null || manifest.kind() == DataKind.KNOWLEDGE || manifest.roots().isEmpty()) {
-            throw new ImportRefused("The file does not say what kind of data it has.");
+        if (manifest.residence() == null || manifest.residence().reach() == Reach.UBIQUITOUS || manifest.roots().isEmpty()) {
+            throw new ImportRefused("The file does not say whether its data is shared or local.");
         }
         if (manifest.modules().isEmpty() && manifest.ownModules().isEmpty()) {
             throw new ImportRefused("An earlier version of Komet exported it, without the modules it is written under."
                     + " Export it again with this one.");
         }
-        if (!ModuleKinds.parentsPresent()) {
-            throw new ImportRefused("This knowledge base's starter set does not have the kinds of data, and it would be taken"
-                    + " for knowledge. Load the current starter set first.");
+        if (!ModuleResidence.parentsPresent()) {
+            throw new ImportRefused("This knowledge base's starter set does not have the Shared, Local and File modules, so the"
+                    + " data would be taken for ubiquitous data. Load the current starter set first.");
         }
         List<PublicId> missing = new ArrayList<>();
         for (PublicId id : manifest.references()) {
@@ -339,11 +341,11 @@ public final class ScopeOperations {
             throw new MissingKnowledgeException(missing);
         }
         for (PublicId id : manifest.modules()) {
-            requireKind(id, manifest.kind());
+            requireResidence(id, manifest.residence());
         }
         for (PublicId id : manifest.ownModules()) {
             if (present(id)) {
-                requireKind(id, manifest.kind());
+                requireResidence(id, manifest.residence());
             }
         }
         if (manifest.roots().stream().anyMatch(ScopeOperations::present)) {
@@ -351,11 +353,11 @@ public final class ScopeOperations {
         }
     }
 
-    private static void requireKind(PublicId module, DataKind kind) {
-        DataKind here = ModuleKinds.resolve(PrimitiveData.nid(module)).kind();
-        if (here != kind) {
-            throw new ImportRefused("It was exported as " + kind.word() + " data, and here its module, "
-                    + PrimitiveData.textOptional(PrimitiveData.nid(module)).orElseGet(() -> module.asUuidList().makeString(" ")) + ", is a module of " + here.word() + " data.");
+    private static void requireResidence(PublicId module, Residence residence) {
+        Residence here = ModuleResidence.resolve(PrimitiveData.nid(module)).residence();
+        if (!here.equals(residence)) {
+            throw new ImportRefused("It was exported as " + residence.data() + ", and here its module, "
+                    + PrimitiveData.textOptional(PrimitiveData.nid(module)).orElseGet(() -> module.asUuidList().makeString(" ")) + ", is a module of " + here.data() + ".");
         }
     }
 
@@ -400,7 +402,7 @@ public final class ScopeOperations {
      * @param file         the exported change set
      * @param replace      whether to remove the copy this store has, if it has one
      * @param remover      removes components' records, by their UUIDs, from the change sets
-     * @param newChangeSet a new change-set file for a module's data, in the folder of its kind
+     * @param newChangeSet a new change-set file for a module's data, in the folder of its reach
      * @return what was loaded
      * @throws ImportRefused why nothing was changed
      */
@@ -432,16 +434,16 @@ public final class ScopeOperations {
             List<File> written;
             try {
                 counts = load(file);
-                written = ScopeChangeSets.write(newChangeSet, roots(manifest), modules(manifest), manifest.kind());
+                written = ScopeChangeSets.write(newChangeSet, roots(manifest), modules(manifest), manifest.residence());
             } catch (RuntimeException failed) {
                 erasePartOf(manifest, remover);
                 if (backup != null) {
                     load(backup.toFile());
-                    ScopeChangeSets.write(newChangeSet, roots(manifest), modules(manifest), manifest.kind());
+                    ScopeChangeSets.write(newChangeSet, roots(manifest), modules(manifest), manifest.residence());
                 }
                 throw failed;
             }
-            return new Imported(manifest.kind(), manifest.roots(), counts, here, written);
+            return new Imported(manifest.residence(), manifest.roots(), counts, here, written);
         } catch (IOException e) {
             throw new UncheckedIOException("Keeping a copy of what " + file.getName() + " replaces failed", e);
         } finally {
@@ -551,7 +553,7 @@ public final class ScopeOperations {
         }
         Set<Long> candidates = ConcurrentHashMap.newKeySet();
         for (long stamp : scope.stamps().toArray()) {
-            if (EntityBoundaries.stampKind(stamp).kind() != DataKind.KNOWLEDGE) {
+            if (EntityBoundaries.stampResidence(stamp).reach() != Reach.UBIQUITOUS) {
                 candidates.add(stamp);
             }
         }
@@ -652,8 +654,8 @@ public final class ScopeOperations {
         Set<UUID> uuids = new java.util.LinkedHashSet<>();
         for (long nid : nids) {
             Entity<? extends EntityVersion> entity = EntityHandle.get(nid).expectEntity();
-            if (EntityBoundaries.kindOf(nid) != DataKind.KNOWLEDGE) {
-                throw new IllegalArgumentException(entity.publicId().idString() + " is not knowledge");
+            if (EntityBoundaries.reachOf(nid) != Reach.UBIQUITOUS) {
+                throw new IllegalArgumentException(entity.publicId().idString() + " is not ubiquitous");
             }
             uuids.addAll(Arrays.asList(entity.publicId().asUuidArray()));
             EntityStore.current().forEachSemanticNidForComponent(nid, referrer -> {

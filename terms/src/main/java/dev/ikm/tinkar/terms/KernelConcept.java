@@ -547,7 +547,7 @@ public enum KernelConcept implements ConceptEnumerationFacade<KernelConcept> {
     BOTTOM("Nothing (IkeFoundation)", "27c8360e-9654-5a2b-9a7a-aa31e9a63926"),
 
     /**
-     * A module whose data never syncs with the knowledge base, such as a conversation journal or the records of how the knowledge base changed. A module that is a kind of this one, at any depth, is a local module. Its data is written to change sets of its own, one file per module, and is never published with the knowledge base. Knowledge and shared data never refer to it.
+     * A module whose data never syncs with the knowledge base, such as a conversation journal or the records of how the knowledge base changed. A module that is a kind of this one, at any depth, is a local module. Its data is written to change sets of its own, one file per module, and is never published with the knowledge base. Ubiquitous and shared data never refer to it.
      */
     LOCAL_MODULE("Local module (IkeFoundation)", "e6b26869-7335-5d29-9346-1b44d8423fbf"),
 
@@ -557,7 +557,7 @@ public enum KernelConcept implements ConceptEnumerationFacade<KernelConcept> {
     FILE_MODULE("File module (IkeFoundation)", "a0c10c95-fdd1-5a2a-83c5-4b34c1f019fb"),
 
     /**
-     * A module whose data is synced with the knowledge base but kept apart from its knowledge, such as a set of documents a team works on together. A module that is a kind of this one, at any depth, is a shared module. Its data is written to change sets of its own, one file per module, so a document can be deleted or made local without touching the knowledge. Knowledge never refers to it, and it never refers to local data.
+     * A module whose data is synced with the knowledge base but kept apart from its ubiquitous data, such as a set of documents a team works on together. A module that is a kind of this one, at any depth, is a shared module. Its data is written to change sets of its own, one file per module, so a document can be deleted or made local without touching the ubiquitous data. Ubiquitous data never refers to it, and it never refers to local data.
      */
     SHARED_MODULE("Shared module (IkeFoundation)", "f234ddfd-976a-5345-8cf8-4c83c5bfc6ed"),
 

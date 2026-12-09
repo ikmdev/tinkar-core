@@ -25,9 +25,9 @@ import dev.ikm.tinkar.entity.boundary.BoundaryViolation;
 import dev.ikm.tinkar.entity.boundary.BoundaryViolation.Rule;
 import dev.ikm.tinkar.entity.boundary.BoundaryViolationException;
 import dev.ikm.tinkar.entity.boundary.CommitBoundary;
-import dev.ikm.tinkar.entity.boundary.DataKind;
+import dev.ikm.tinkar.entity.boundary.Residence;
 import dev.ikm.tinkar.entity.boundary.EntityBoundaries;
-import dev.ikm.tinkar.entity.boundary.ModuleKinds;
+import dev.ikm.tinkar.entity.boundary.ModuleResidence;
 import dev.ikm.tinkar.entity.graph.DiTreeEntity;
 import dev.ikm.tinkar.entity.graph.adaptor.axiom.LogicalExpressionBuilder;
 import dev.ikm.tinkar.entity.transaction.StampedWriter;
@@ -106,23 +106,23 @@ class CommitBoundaryIT {
 
     @AfterEach
     void forget() {
-        ModuleKinds.clear();
+        ModuleResidence.clear();
         EntityBoundaries.clear();
     }
 
     @Test
     void modulesTakeTheKindOfTheirParentAtAnyDepth() {
-        assertEquals(DataKind.LOCAL, ModuleKinds.resolve(journals.nid()).kind());
-        assertEquals(DataKind.FILE, ModuleKinds.resolve(gitDocuments.nid()).kind(), "a kind of File module, itself a kind of Local module");
-        assertEquals(DataKind.SHARED, ModuleKinds.resolve(team.nid()).kind());
-        assertEquals(DataKind.KNOWLEDGE, ModuleKinds.resolve(IkeConcept.DEVELOPMENT_MODULE.nid()).kind());
+        assertEquals(Residence.LOCAL, ModuleResidence.resolve(journals.nid()).residence());
+        assertEquals(Residence.SAVED_IN_FILE, ModuleResidence.resolve(gitDocuments.nid()).residence(), "a kind of File module, itself a kind of Local module");
+        assertEquals(Residence.SHARED, ModuleResidence.resolve(team.nid()).residence());
+        assertEquals(Residence.UBIQUITOUS, ModuleResidence.resolve(IkeConcept.DEVELOPMENT_MODULE.nid()).residence());
     }
 
     @Test
     void localDataMayReferenceKnowledge() {
         PublicId note = PublicIds.newRandom();
         commit(writer(journals, "local note"), w -> comment(w, note, KernelConcept.USER.publicId(), "a journal line"));
-        assertEquals(DataKind.LOCAL, EntityBoundaries.kindOf(EntityHandle.get(note).expectEntity().nid()));
+        assertEquals(Residence.LOCAL, EntityBoundaries.residenceOf(EntityHandle.get(note).expectEntity().nid()));
     }
 
     @Test
@@ -131,7 +131,7 @@ class CommitBoundaryIT {
         commit(writer(journals, "local note"), w -> comment(w, note, KernelConcept.USER.publicId(), "a journal line"));
         BoundaryViolationException refused = assertThrows(BoundaryViolationException.class,
                 () -> commit(knowledge("knowledge about a note"), w -> comment(w, PublicIds.newRandom(), note, "cites the journal")));
-        assertTrue(rules(refused).contains(Rule.KNOWLEDGE_REFERENCES_DATA), refused.getMessage());
+        assertTrue(rules(refused).contains(Rule.REFERS_TO_NARROWER_REACH), refused.getMessage());
     }
 
     @Test
@@ -142,7 +142,7 @@ class CommitBoundaryIT {
         PublicId citing = PublicIds.newRandom();
         commit(knowledge("knowledge about a note"), w -> comment(w, citing, note, "cites the journal"));
         List<EntityVersion> written = List.copyOf(EntityHandle.get(citing).expectSemantic().versions().castToList());
-        assertEquals(List.of(Rule.KNOWLEDGE_REFERENCES_DATA),
+        assertEquals(List.of(Rule.REFERS_TO_NARROWER_REACH),
                 CommitBoundary.check(written).stream().map(BoundaryViolation::rule).toList());
     }
 
@@ -152,14 +152,14 @@ class CommitBoundaryIT {
         commit(writer(journals, "local note"), w -> comment(w, note, KernelConcept.USER.publicId(), "a journal line"));
         BoundaryViolationException refused = assertThrows(BoundaryViolationException.class,
                 () -> commit(writer(team, "a shared line about the note"), w -> comment(w, PublicIds.newRandom(), note, "cites it")));
-        assertTrue(rules(refused).contains(Rule.CROSSES_KINDS), refused.getMessage());
+        assertTrue(rules(refused).contains(Rule.REFERS_TO_NARROWER_REACH), refused.getMessage());
     }
 
     @Test
     void localDataMayReferenceSharedData() {
         PublicId shared = PublicIds.newRandom();
         commit(writer(team, "a shared line"), w -> comment(w, shared, KernelConcept.USER.publicId(), "shared with the team"));
-        assertEquals(DataKind.SHARED, EntityBoundaries.kindOf(EntityHandle.get(shared).expectEntity().nid()));
+        assertEquals(Residence.SHARED, EntityBoundaries.residenceOf(EntityHandle.get(shared).expectEntity().nid()));
         commit(writer(journals, "a local note about it"), w -> comment(w, PublicIds.newRandom(), shared, "cites it"));
         commit(writer(gitDocuments, "a file line about it"), w -> comment(w, PublicIds.newRandom(), shared, "cites it"));
     }
@@ -170,7 +170,7 @@ class CommitBoundaryIT {
         commit(writer(journals, "local note"), w -> comment(w, note, KernelConcept.USER.publicId(), "a journal line"));
         BoundaryViolationException refused = assertThrows(BoundaryViolationException.class,
                 () -> commit(writer(gitDocuments, "a git line about the note"), w -> comment(w, PublicIds.newRandom(), note, "cites it")));
-        assertTrue(rules(refused).contains(Rule.CROSSES_KINDS), refused.getMessage());
+        assertTrue(rules(refused).contains(Rule.CROSSES_A_FILE), refused.getMessage());
     }
 
     /**
@@ -182,10 +182,10 @@ class CommitBoundaryIT {
         PublicId line = PublicIds.newRandom();
         commit(writer(gitDocuments, "a git commit"), w -> comment(w, line, KernelConcept.USER.publicId(), "a document line"));
         PublicId stamp = stampOf(line);
-        assertEquals(DataKind.FILE, EntityBoundaries.kindOf(EntityHandle.get(stamp).expectEntity().nid()));
+        assertEquals(Residence.SAVED_IN_FILE, EntityBoundaries.residenceOf(EntityHandle.get(stamp).expectEntity().nid()));
         BoundaryViolationException refused = assertThrows(BoundaryViolationException.class,
                 () -> commit(knowledge("a narration of the git commit"), w -> comment(w, PublicIds.newRandom(), stamp, "narrates it")));
-        assertTrue(rules(refused).contains(Rule.KNOWLEDGE_REFERENCES_DATA), refused.getMessage());
+        assertTrue(rules(refused).contains(Rule.REFERS_TO_NARROWER_REACH), refused.getMessage());
     }
 
     @Test
@@ -221,7 +221,7 @@ class CommitBoundaryIT {
         PublicId concept = PublicIds.newRandom();
         commit(knowledge("a knowledge commit"), w -> comment(w, concept, KernelConcept.USER.publicId(), "knowledge"));
         PublicId stamp = stampOf(concept);
-        assertEquals(DataKind.KNOWLEDGE, EntityBoundaries.kindOf(EntityHandle.get(stamp).expectEntity().nid()));
+        assertEquals(Residence.UBIQUITOUS, EntityBoundaries.residenceOf(EntityHandle.get(stamp).expectEntity().nid()));
         commit(knowledge("a narration of the knowledge commit"), w -> comment(w, PublicIds.newRandom(), stamp, "narrates it"));
     }
 
@@ -250,8 +250,8 @@ class CommitBoundaryIT {
         PublicId note = PublicIds.newRandom();
         commit(writer(journals, "a journal comment on a knowledge pattern"),
                 w -> comment(w, note, KernelConcept.USER.publicId(), "the comment pattern is knowledge"));
-        assertEquals(DataKind.KNOWLEDGE, EntityBoundaries.birthKind(KernelPattern.COMMENT_PATTERN.nid()));
-        assertEquals(DataKind.LOCAL, EntityBoundaries.kindOf(EntityHandle.get(note).expectEntity().nid()));
+        assertEquals(Residence.UBIQUITOUS, EntityBoundaries.birthResidence(KernelPattern.COMMENT_PATTERN.nid()));
+        assertEquals(Residence.LOCAL, EntityBoundaries.residenceOf(EntityHandle.get(note).expectEntity().nid()));
     }
 
     @Test
@@ -261,12 +261,12 @@ class CommitBoundaryIT {
             writer.concept(late.publicId());
             writer.commit();
         }
-        assertEquals(DataKind.KNOWLEDGE, ModuleKinds.resolve(late.nid()).kind(), "no parent yet");
+        assertEquals(Residence.UBIQUITOUS, ModuleResidence.resolve(late.nid()).residence(), "no parent yet");
         try (StampedWriter writer = knowledge("its parent")) {
             module(writer, late, KernelConcept.FILE_MODULE);
             writer.commit();
         }
-        assertEquals(DataKind.FILE, ModuleKinds.resolve(late.nid()).kind(),
+        assertEquals(Residence.SAVED_IN_FILE, ModuleResidence.resolve(late.nid()).residence(),
                 "once its parent is written it is file data, with no clear in between");
     }
 
@@ -279,8 +279,8 @@ class CommitBoundaryIT {
             module(writer, fileAndLocal, KernelConcept.FILE_MODULE, KernelConcept.LOCAL_MODULE);
             writer.commit();
         }
-        assertTrue(ModuleKinds.resolve(both.nid()).conflicting());
-        assertEquals(new ModuleKinds.Resolution(DataKind.FILE, false), ModuleKinds.resolve(fileAndLocal.nid()),
+        assertTrue(ModuleResidence.resolve(both.nid()).conflicting());
+        assertEquals(new ModuleResidence.Resolution(Residence.SAVED_IN_FILE, false), ModuleResidence.resolve(fileAndLocal.nid()),
                 "File module is a kind of Local module, so naming both is no conflict");
         BoundaryViolationException refused = assertThrows(BoundaryViolationException.class,
                 () -> commit(writer(both, "data under it"), w -> comment(w, PublicIds.newRandom(), KernelConcept.USER.publicId(), "x")));

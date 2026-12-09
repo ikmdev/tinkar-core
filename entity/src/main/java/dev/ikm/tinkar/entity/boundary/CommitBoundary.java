@@ -31,20 +31,21 @@ import java.util.stream.Collectors;
 /**
  * The commit validator of IKE-Network/ike-issues#1313 (designs {@code design-2026-10-20-instance-data}
  * and {@code design-2026-11-22-knowledge-shared-local}): before a transaction's stamps are
- * finalized, every version it wrote is checked against the boundary between knowledge, shared and
- * local data.
+ * finalized, every version it wrote is checked against the boundary between ubiquitous, shared and
+ * local data ({@link Reach}).
  *
  * <ul>
- * <li><em>Knowledge never references shared or local data.</em> A version written under a
- * knowledge module must not carry a reference to a component of another kind.</li>
- * <li><em>Data refers only to data shared at least as widely.</em> Shared data does not reference
- * local data. Local data saved in a file and other local data do not reference each other
- * ({@link DataKind#mayReferTo}).</li>
+ * <li><em>Data refers only to data whose reach covers its own</em> ({@link Reach#mayReferTo}).
+ * Ubiquitous data never references shared or local data, and shared data never references local
+ * data.</li>
+ * <li><em>Data saved in a file stays apart.</em> Local data saved in a file and other local data do
+ * not reference each other, since a copy of data saved in a file is dropped at every opening
+ * ({@link Residence#crossesAFile}).</li>
  * <li><em>Birth is final.</em> A later version of a component is written under a module of its
- * first version's kind.</li>
- * <li><em>A shared or local pattern holds only its own kind.</em> An element of such a pattern is
- * written under a module of that kind. A knowledge pattern may hold elements of any kind, each of
- * its own module's kind: the names of a local pattern are descriptions.</li>
+ * first version's residence.</li>
+ * <li><em>A shared or local pattern holds only its own data.</em> An element of such a pattern is
+ * written under a module of the pattern's residence. A ubiquitous pattern may hold elements of any
+ * residence, each of its own module's: the names of a local pattern are descriptions.</li>
  * <li><em>Shared and local are disjoint.</em> No module is a kind of both the Shared module and the
  * Local module.</li>
  * </ul>
@@ -55,7 +56,7 @@ import java.util.stream.Collectors;
  * lets it proceed, and {@code off} skips the check. A value it does not know is read as
  * {@code fail}, so a mistyped setting never loosens the boundary. The check costs nothing
  * until the store holds one of the module parents, since before then every module is
- * knowledge and nothing can cross.
+ * ubiquitous and nothing can cross.
  */
 public final class CommitBoundary {
 
@@ -83,7 +84,7 @@ public final class CommitBoundary {
 
     /** @return whether a commit is checked now: the mode is not off and the store holds a module parent */
     public static boolean active() {
-        return mode() != Mode.OFF && ModuleKinds.parentsPresent();
+        return mode() != Mode.OFF && ModuleResidence.parentsPresent();
     }
 
     /**
@@ -96,7 +97,7 @@ public final class CommitBoundary {
      */
     public static List<BoundaryViolation> enforce(String transactionName, List<? extends EntityVersion> versions) {
         Mode mode = mode();
-        if (mode == Mode.OFF || !ModuleKinds.parentsPresent()) {
+        if (mode == Mode.OFF || !ModuleResidence.parentsPresent()) {
             return List.of();
         }
         List<BoundaryViolation> violations = check(versions);
@@ -113,7 +114,7 @@ public final class CommitBoundary {
 
     /**
      * Refuses a version that would cross the boundary before it is stored, when others are to get it:
-     * a knowledge or shared version goes to change sets that are exchanged as soon as it is stored,
+     * a ubiquitous or shared version goes to change sets that are exchanged as soon as it is stored,
      * and one under a STAMP minted with its time is committed at birth, so refusing it at the commit
      * would leave it in the store and in the change set, where the component it refers to is unknown to
      * everyone else (IKE-Network/ike-issues#1313). Local data is checked at the commit alone. Acts in
@@ -124,10 +125,10 @@ public final class CommitBoundary {
      * @throws BoundaryViolationException when it crosses anything
      */
     public static void enforceBeforeStoring(String transactionName, EntityVersion version) {
-        if (mode() != Mode.FAIL || !ModuleKinds.parentsPresent()) {
+        if (mode() != Mode.FAIL || !ModuleResidence.parentsPresent()) {
             return;
         }
-        if (EntityBoundaries.stampKind(version.stampNid()).kind().local()) {
+        if (EntityBoundaries.stampResidence(version.stampNid()).reach() == Reach.LOCAL) {
             return;
         }
         boolean born = EntityBoundaries.read(version.nid()).isEmpty();
@@ -154,40 +155,37 @@ public final class CommitBoundary {
             }
             Entity<?> entity = version.entity();
             PublicId source = entity.publicId();
-            ModuleKinds.Resolution module = EntityBoundaries.stampKind(version.stampNid());
+            ModuleResidence.Resolution module = EntityBoundaries.stampResidence(version.stampNid());
             if (module.conflicting()) {
                 violations.add(new BoundaryViolation(BoundaryViolation.Rule.MODULE_UNDER_BOTH_PARENTS, source, null,
                         "its module is a kind of both the Shared module and the Local module"));
             }
-            DataKind kind = module.kind();
-            DataKind birth = EntityBoundaries.birthKind(entity.nid());
-            if (birth != kind) {
+            Residence residence = module.residence();
+            Residence birth = EntityBoundaries.birthResidence(entity.nid());
+            if (!birth.equals(residence)) {
                 violations.add(new BoundaryViolation(BoundaryViolation.Rule.BIRTH_IS_FINAL, source, null,
-                        "first written as " + birth.word() + ", now under a " + kind.word() + " module"));
+                        "first written as " + birth.data() + ", now under a module of " + residence.data()));
             }
             if (entity instanceof SemanticEntity<?> semantic) {
-                DataKind patternKind = EntityBoundaries.birthKind(semantic.patternNid());
-                if (patternKind != DataKind.KNOWLEDGE && patternKind != kind) {
+                Residence pattern = EntityBoundaries.birthResidence(semantic.patternNid());
+                if (pattern.reach() != Reach.UBIQUITOUS && !pattern.equals(residence)) {
                     violations.add(new BoundaryViolation(BoundaryViolation.Rule.ELEMENT_OUTSIDE_ITS_PATTERN, source,
-                            semantic.publicId(), "an element of a " + patternKind.word() + " pattern written under a "
-                            + kind.word() + " module"));
+                            semantic.publicId(), "an element of a pattern of " + pattern.data() + " written under a module of "
+                            + residence.data()));
                 }
             }
             References.of(version, (where, target) -> {
                 if (target == 0 || target == entity.nid()) {
                     return;
                 }
-                DataKind targetKind = EntityBoundaries.kindOf(target);
-                if (kind.mayReferTo(targetKind)) {
+                Residence targetResidence = EntityBoundaries.residenceOf(target);
+                if (residence.mayReferTo(targetResidence)) {
                     return;
                 }
-                if (kind == DataKind.KNOWLEDGE) {
-                    violations.add(new BoundaryViolation(BoundaryViolation.Rule.KNOWLEDGE_REFERENCES_DATA, source,
-                            publicId(target), "knowledge references " + targetKind.word() + " data through its " + where));
-                } else {
-                    violations.add(new BoundaryViolation(BoundaryViolation.Rule.CROSSES_KINDS, source,
-                            publicId(target), kind.word() + " data references " + targetKind.word() + " data through its " + where));
-                }
+                BoundaryViolation.Rule rule = residence.crossesAFile(targetResidence)
+                        ? BoundaryViolation.Rule.CROSSES_A_FILE : BoundaryViolation.Rule.REFERS_TO_NARROWER_REACH;
+                violations.add(new BoundaryViolation(rule, source, publicId(target),
+                        residence.data() + " references " + targetResidence.data() + " through its " + where));
             });
         }
         return violations;

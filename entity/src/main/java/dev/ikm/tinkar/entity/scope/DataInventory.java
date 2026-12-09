@@ -28,9 +28,9 @@ import dev.ikm.tinkar.entity.EntityVersion;
 import dev.ikm.tinkar.entity.PatternEntity;
 import dev.ikm.tinkar.entity.SemanticEntity;
 import dev.ikm.tinkar.entity.StampEntity;
-import dev.ikm.tinkar.entity.boundary.DataKind;
 import dev.ikm.tinkar.entity.boundary.EntityBoundaries;
-import dev.ikm.tinkar.entity.boundary.ModuleKinds;
+import dev.ikm.tinkar.entity.boundary.ModuleResidence;
+import dev.ikm.tinkar.entity.boundary.Reach;
 import dev.ikm.tinkar.terms.KernelConcept;
 import org.eclipse.collections.api.LongIterable;
 import org.eclipse.collections.api.factory.primitive.LongLists;
@@ -45,7 +45,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * What a knowledge base has that is not knowledge: every concept, pattern and semantic written as
+ * What a knowledge base has that is not ubiquitous: every concept, pattern and semantic written as
  * shared or local data, and the groups of it that no list shows (IKE-Network/ike-issues#1313; step 3
  * of {@code plan-2026-11-22-remove-export-import-data}). The records of how the knowledge base
  * changed, written under the Change tracking module, are left out: the work in progress they describe
@@ -67,7 +67,7 @@ public final class DataInventory {
      */
     public static MutableLongSet components() {
         MutableLongSet found = LongSets.mutable.empty();
-        if (!ModuleKinds.parentsPresent()) {
+        if (!ModuleResidence.parentsPresent()) {
             return found;
         }
         MutableLongSet stamps = LongSets.mutable.empty();
@@ -75,7 +75,7 @@ public final class DataInventory {
                 ? KernelConcept.CHANGE_TRACKING_MODULE.nid() : 0;
         EntityService.get().forEachStampEntity(stamp -> {
             if ((changes == 0 || stamp.moduleNid() != changes)
-                    && ModuleKinds.resolve(stamp.moduleNid()).kind() != DataKind.KNOWLEDGE) {
+                    && ModuleResidence.resolve(stamp.moduleNid()).reach() != Reach.UBIQUITOUS) {
                 stamps.add(stamp.nid());
             }
         });
@@ -146,7 +146,7 @@ public final class DataInventory {
     }
 
     private static boolean writtenUnderAnyOf(Optional<? extends Entity<? extends EntityVersion>> held, MutableLongSet stamps) {
-        if (held.isEmpty() || held.get() instanceof StampEntity<?> || EntityBoundaries.kindOf(held.get().nid()) == DataKind.KNOWLEDGE) {
+        if (held.isEmpty() || held.get() instanceof StampEntity<?> || EntityBoundaries.reachOf(held.get().nid()) == Reach.UBIQUITOUS) {
             return false;
         }
         for (EntityVersion version : held.get().versions()) {

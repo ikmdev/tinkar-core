@@ -21,8 +21,8 @@ import dev.ikm.tinkar.entity.EntityHandle;
 import dev.ikm.tinkar.entity.PatternEntity;
 import dev.ikm.tinkar.entity.SemanticEntity;
 import dev.ikm.tinkar.entity.aggregator.EntityAggregator;
-import dev.ikm.tinkar.entity.boundary.DataKind;
 import dev.ikm.tinkar.entity.boundary.EntityBoundaries;
+import dev.ikm.tinkar.entity.boundary.Residence;
 import dev.ikm.tinkar.entity.export.ExportEntitiesToProtobufFile;
 
 import java.io.File;
@@ -35,8 +35,8 @@ import java.util.function.LongFunction;
 
 /**
  * Writes the components of a scope to change sets (IKE-Network/ike-issues#1313): all of them to one
- * file, as an export does, or each module's to a file in the folder of its kind, as a move between
- * kinds and an import do, so the knowledge base's own records hold data that did not come by a commit.
+ * file, as an export does, or each module's to a file in the folder of its reach, as a move between
+ * reaches and an import do, so the knowledge base's own records hold data that did not come by a commit.
  */
 final class ScopeChangeSets {
 
@@ -44,18 +44,18 @@ final class ScopeChangeSets {
     }
 
     /**
-     * Writes each module's data of a scope to a change set of its kind. Data saved in a file needs
+     * Writes each module's data of a scope to a change set of its reach. Data saved in a file needs
      * none: the file is its record.
      *
-     * @param newChangeSet a new change-set file for a module's data, in the folder of its kind
+     * @param newChangeSet a new change-set file for a module's data, in the folder of its reach
      * @param roots        the scope's roots; the scope is resolved here, as it now is
      * @param modules      the modules its data is written under
-     * @param kind         the kind the data now is
+     * @param residence    where the data now is
      * @return the files written, none for data saved in a file or a store that keeps no change sets
      */
-    static List<File> write(LongFunction<Optional<File>> newChangeSet, long[] roots, Collection<Long> modules, DataKind kind) {
+    static List<File> write(LongFunction<Optional<File>> newChangeSet, long[] roots, Collection<Long> modules, Residence residence) {
         List<File> files = new ArrayList<>();
-        if (kind == DataKind.FILE) {
+        if (residence.savedInFile()) {
             return files;
         }
         Scope scope = Scope.of(roots);

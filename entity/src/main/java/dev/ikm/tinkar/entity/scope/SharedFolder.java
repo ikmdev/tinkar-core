@@ -27,9 +27,9 @@ import dev.ikm.tinkar.entity.EntityRecordFactory;
 import dev.ikm.tinkar.entity.EntityService;
 import dev.ikm.tinkar.entity.EntityVersion;
 import dev.ikm.tinkar.entity.StampEntity;
-import dev.ikm.tinkar.entity.boundary.DataKind;
 import dev.ikm.tinkar.entity.boundary.EntityBoundaries;
-import dev.ikm.tinkar.entity.boundary.ModuleKinds;
+import dev.ikm.tinkar.entity.boundary.ModuleResidence;
+import dev.ikm.tinkar.entity.boundary.Reach;
 import dev.ikm.tinkar.terms.ConceptFacade;
 import dev.ikm.tinkar.terms.KernelConcept;
 import org.eclipse.collections.api.factory.primitive.LongSets;
@@ -251,7 +251,7 @@ public final class SharedFolder {
         Set<Long> modules = java.util.concurrent.ConcurrentHashMap.newKeySet();
         EntityService.get().forEachStampEntity(stamp -> modules.add(stamp.moduleNid()));
         // A cancelled edit's STAMP outlives its document, and names a module that is gone.
-        modules.removeIf(module -> EntityHandle.get(module).isAbsent() || ModuleKinds.resolve(module).kind() != DataKind.SHARED);
+        modules.removeIf(module -> EntityHandle.get(module).isAbsent() || ModuleResidence.resolve(module).reach() != Reach.SHARED);
         return new java.util.TreeSet<>(modules);
     }
 
@@ -342,7 +342,7 @@ public final class SharedFolder {
         for (Removal removal : latest.values()) {
             PublicId id = PublicIds.of(removal.module());
             long module = PrimitiveData.get().hasPublicId(id) ? PrimitiveData.nid(id) : 0;
-            if (module == 0 || EntityHandle.get(module).entity().isEmpty() || ModuleKinds.resolve(module).kind() != DataKind.SHARED) {
+            if (module == 0 || EntityHandle.get(module).entity().isEmpty() || ModuleResidence.resolve(module).reach() != Reach.SHARED) {
                 // Removed before, or local here: what reached the folder since goes too, or a third knowledge
                 // base would take it for changes of its own.
                 deleteChangeSets(folder, removal.module());
@@ -353,7 +353,7 @@ public final class SharedFolder {
                 // What is in the folder was not synced, since the sync took the rest away; what is in the folder of
                 // local data was said of a copy kept before, and the document was shared again since.
                 if (changeSets.containsKey(removal.module()) || local.containsKey(removal.module())) {
-                    KindMove.move(scope, KernelConcept.LOCAL_MODULE, author);
+                    ReachMove.move(scope, KernelConcept.LOCAL_MODULE, author);
                     deleteChangeSets(folder, removal.module());
                     keptLocal.add(removal.words());
                 } else {

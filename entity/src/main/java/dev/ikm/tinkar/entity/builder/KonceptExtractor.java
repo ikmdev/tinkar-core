@@ -21,6 +21,7 @@ import dev.ikm.tinkar.common.service.internal.EntityStore;
 import dev.ikm.tinkar.common.id.EntityKey;
 import dev.ikm.tinkar.common.id.LongIdList;
 import dev.ikm.tinkar.common.id.LongIdSet;
+import dev.ikm.tinkar.common.service.DiagnosticText;
 import dev.ikm.tinkar.common.service.PrimitiveData;
 import dev.ikm.tinkar.common.util.time.DateTimeUtil;
 import dev.ikm.tinkar.common.util.uuid.UuidT5Generator;
@@ -151,8 +152,10 @@ public final class KonceptExtractor {
      * accepts: a knowledge base's extension, say, out of a store that also holds the releases it
      * extends. The parents of an extracted concept are named whether or not they are extracted,
      * so an extension concept under SNOMED CT keeps its {@code axiom} and {@code broader}; and a
-     * label two named components share is told apart by nid rather than failing, as the store
-     * as a whole would.
+     * label two named components share is told apart rather than failing, as the store as a
+     * whole would: the earliest-authored keeps the plain identifier, and each later one takes
+     * {@code _} and the first eight hex digits of its public id's least UUID. Nothing here
+     * depends on nids, whose assignment order changes from one build to the next.
      *
      * @param narrativePatternNid the narrative pattern's nid, or {@code null} to omit {@code narrative:}
      * @param include             which concepts and patterns to extract, by nid; {@code null} for all
@@ -185,26 +188,37 @@ public final class KonceptExtractor {
             }
         }
 
-        Map<Long, String> identifierByNid = new LinkedHashMap<>();
         Map<Long, String> labelByNid = new LinkedHashMap<>();
-        Map<String, Long> identifierToNid = new LinkedHashMap<>();
+        Map<String, List<Long>> nidsByIdentifier = new LinkedHashMap<>();
         for (long nid : named) {
             String fqn = descriptionText(nid, KernelConcept.FULLY_QUALIFIED_NAME_DESCRIPTION_TYPE.nid());
             if (fqn == null) {
                 continue;
             }
             String label = label(fqn);
-            String identifier = identifier(label);
-            if (identifierToNid.containsKey(identifier)) {
+            labelByNid.put(nid, label);
+            nidsByIdentifier.computeIfAbsent(identifier(label), ignored -> new ArrayList<>()).add(nid);
+        }
+        Map<Long, String> identifierByNid = new LinkedHashMap<>();
+        java.util.Set<String> taken = new java.util.HashSet<>(nidsByIdentifier.keySet());
+        for (Map.Entry<String, List<Long>> entry : nidsByIdentifier.entrySet()) {
+            String identifier = entry.getKey();
+            List<Long> sharing = entry.getValue();
+            if (sharing.size() > 1) {
                 if (include == null) {
                     throw new IllegalStateException("Koncept identifier collision on " + identifier
-                            + " (" + fqn + ")");
+                            + ": " + DiagnosticText.component(sharing.get(0))
+                            + " and " + DiagnosticText.component(sharing.get(1)));
                 }
-                identifier = identifier + "_" + Math.abs(nid);
+                // Earliest-authored first, so the component that had the identifier keeps it
+                // when a later one takes the same label; the rest are told apart by public id.
+                sharing.sort(Comparator.comparingLong(KonceptExtractor::earliestStampTime)
+                        .thenComparing(nid -> leastUuid(nid).toString()));
             }
-            identifierToNid.put(identifier, nid);
-            identifierByNid.put(nid, identifier);
-            labelByNid.put(nid, label);
+            identifierByNid.put(sharing.getFirst(), identifier);
+            for (long nid : sharing.subList(1, sharing.size())) {
+                identifierByNid.put(nid, publicIdSuffixed(identifier, nid, taken));
+            }
         }
 
         Map<Long, String> sectionByNid = sectionsByNid(calculator, identifierByNid);
@@ -213,7 +227,7 @@ public final class KonceptExtractor {
         Map<String, Long> byLabel = new TreeMap<>();
         for (Map.Entry<Long, String> e : labelByNid.entrySet()) {
             if (extracted.contains(e.getKey())) {
-                byLabel.put(e.getValue() + " " + e.getKey(), e.getKey());
+                byLabel.put(e.getValue() + " " + identifierByNid.get(e.getKey()), e.getKey());
             }
         }
 
@@ -379,7 +393,8 @@ public final class KonceptExtractor {
                 residualIndex++;
                 key = "Residual" + residualIndex;
             } else {
-                key = identifierByNid.getOrDefault(section.rootNid(), "Section" + section.rootNid());
+                key = identifierByNid.getOrDefault(section.rootNid(),
+                        "Section" + leastUuid(section.rootNid()).toString().substring(0, 8));
             }
             for (long memberNid : section.members()) {
                 sectionByNid.put(memberNid, key);
@@ -389,6 +404,26 @@ public final class KonceptExtractor {
             sectionByNid.putIfAbsent(nid, "Unclassified");
         }
         return sectionByNid;
+    }
+
+    /** The least UUID of a component's public id: the same in every store, unlike its nid. */
+    private static UUID leastUuid(long nid) {
+        return PrimitiveData.publicId(nid).leastUuid();
+    }
+
+    /**
+     * The identifier for a component that shares {@code identifier} with an earlier-authored
+     * one: {@code _} and the first eight hex digits of its least public-id UUID, or all 32
+     * should two public ids share those eight. Recorded in {@code taken}.
+     */
+    private static String publicIdSuffixed(String identifier, long nid, java.util.Set<String> taken) {
+        String hex = leastUuid(nid).toString().replace("-", "");
+        String suffixed = identifier + "_" + hex.substring(0, 8);
+        if (!taken.add(suffixed)) {
+            suffixed = identifier + "_" + hex;
+            taken.add(suffixed);
+        }
+        return suffixed;
     }
 
     /**

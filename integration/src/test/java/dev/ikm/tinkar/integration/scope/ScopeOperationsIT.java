@@ -23,9 +23,9 @@ import dev.ikm.tinkar.common.service.internal.EntityStore;
 import dev.ikm.tinkar.common.util.io.FileUtil;
 import dev.ikm.tinkar.entity.EntityHandle;
 import dev.ikm.tinkar.entity.EntityVersion;
-import dev.ikm.tinkar.entity.boundary.DataKind;
+import dev.ikm.tinkar.entity.boundary.Residence;
 import dev.ikm.tinkar.entity.boundary.EntityBoundaries;
-import dev.ikm.tinkar.entity.boundary.ModuleKinds;
+import dev.ikm.tinkar.entity.boundary.ModuleResidence;
 import dev.ikm.tinkar.entity.scope.DataInventory;
 import dev.ikm.tinkar.entity.scope.Scope;
 import dev.ikm.tinkar.entity.scope.ScopeOperations;
@@ -88,7 +88,7 @@ class ScopeOperationsIT {
 
     @AfterEach
     void forget() {
-        ModuleKinds.clear();
+        ModuleResidence.clear();
         EntityBoundaries.clear();
     }
 
@@ -96,16 +96,16 @@ class ScopeOperationsIT {
     void aDocumentsScopeIsItsPatternAndWhatCitesIt() {
         Doc[] docs = fixture.documents("A1", "B1");
         Scope scope = Scope.of(nid(docs[0].pattern()));
-        assertEquals(DataKind.FILE, scope.kind());
+        assertEquals(Residence.SAVED_IN_FILE, scope.residence());
         assertTrue(scope.closed(), scope.incoming() + " " + scope.outgoing() + " " + scope.dangling());
         for (PublicId id : new PublicId[] {docs[0].pattern(), docs[0].root(), docs[0].line(), docs[0].cited(), docs[0].comment()}) {
             assertTrue(scope.contains(nid(id)), "the scope holds " + id.idString());
         }
         assertTrue(scope.members().size() > 5, "and the names on its pattern");
         assertFalse(scope.contains(nid(docs[1].root())), "not the other document");
-        assertTrue(scope.knowledge().contains(fixture.term.nid()), "the knowledge it references: the term");
-        assertTrue(scope.knowledge().contains(KernelPattern.COMMENT_PATTERN.nid()), "the shared pattern its comment is in");
-        assertTrue(scope.knowledge().contains(fixture.documents.nid()), "its STAMPs' module");
+        assertTrue(scope.ubiquitous().contains(fixture.term.nid()), "the knowledge it references: the term");
+        assertTrue(scope.ubiquitous().contains(KernelPattern.COMMENT_PATTERN.nid()), "the shared pattern its comment is in");
+        assertTrue(scope.ubiquitous().contains(fixture.documents.nid()), "its STAMPs' module");
     }
 
     @Test
@@ -196,12 +196,12 @@ class ScopeOperationsIT {
         Scope scope = Scope.of(nid(c.pattern()));
         File file = new File(WORK, "c4-scope.zip");
         ScopeOperations.Exported exported = ScopeOperations.export(scope, file);
-        assertEquals(scope.knowledge().size(), exported.references());
+        assertEquals(scope.ubiquitous().size(), exported.references());
         ScopeOperations.delete(scope);
         assertFalse(PrimitiveData.get().hasPublicId(c.root()));
 
         ScopeOperations.Imported imported = ScopeOperations.importScope(file);
-        assertEquals(DataKind.FILE, imported.kind());
+        assertEquals(Residence.SAVED_IN_FILE, imported.residence());
         assertEquals(1, imported.roots().size());
         assertTrue(PrimitiveData.get().hasPublicId(c.root()), "the root is back, under its public id");
         assertEquals("zebracornC4 revised", latest(c.comment()) instanceof dev.ikm.tinkar.entity.SemanticEntityVersion v
@@ -240,7 +240,7 @@ class ScopeOperationsIT {
         ScopeOperations.export(Scope.of(nid(j.pattern())), file, java.util.Map.of("conversation.json", "{}".getBytes(StandardCharsets.UTF_8)));
         assertTrue(ScopeOperations.exportedScope(file));
         ScopeOperations.Manifest manifest = ScopeOperations.manifest(file);
-        assertEquals(DataKind.LOCAL, manifest.kind());
+        assertEquals(Residence.LOCAL, manifest.residence());
         assertEquals(java.util.List.of(fixture.journals.publicId()), manifest.modules());
         assertEquals("{}", new String(manifest.entries().get("conversation.json"), StandardCharsets.UTF_8));
 
@@ -343,7 +343,7 @@ class ScopeOperationsIT {
         assertEquals(0, rest.stream().filter(scope -> scope.contains(nid(docs[0].root()))).count());
         assertEquals(1, rest.stream().filter(scope -> scope.contains(nid(docs[1].root()))).count());
         Scope found = rest.stream().filter(scope -> scope.contains(nid(journal.comment()))).findFirst().orElseThrow();
-        assertEquals(DataKind.LOCAL, found.kind());
+        assertEquals(Residence.LOCAL, found.residence());
         assertEquals(nid(journal.pattern()), found.roots().getFirst(), "by the pattern it is under");
         assertEquals(Scope.of(nid(journal.pattern())).members().size(), found.members().size(), "as one whole group");
     }
