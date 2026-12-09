@@ -363,7 +363,9 @@ public class StampCalculatorWithCache implements StampCalculator {
      * Gets the latest EntityVersion.
      *
      * @param chronicle the chronicle
-     * @return the latest version
+     * @return the latest version; none when no version is on this calculator's route in an allowed
+     *         state, as for a chronicle that reads with no versions because every one of them was
+     *         canceled
      */
     public <V extends EntityVersion> Latest<V> latest(Entity<V> chronicle) {
         return latest(chronicle, false);
@@ -386,7 +388,8 @@ public class StampCalculatorWithCache implements StampCalculator {
      * @param excludeDefaultsAndTemplates whether versions stamped in the
      *                                    defaults/templates module are excluded
      * @param <V>                         the type of EntityVersion
-     * @return the latest version at this calculator's position
+     * @return the latest version at this calculator's position; none for a chronicle with no
+     *         versions
      */
     private <V extends EntityVersion> Latest<V> latest(Entity<V> chronicle, boolean excludeDefaultsAndTemplates) {
         if (chronicle == null) {
@@ -399,7 +402,12 @@ public class StampCalculatorWithCache implements StampCalculator {
         final ImmutableList<V> versions = chronicle.versions();
 
         if (versions.isEmpty()) {
-            throw new IllegalStateException("No versions for: " + EntityText.diagnostic(chronicle));
+            // A store reads a record without its canceled versions, so a component whose every
+            // version was canceled (a new one that was written and then discarded) keeps its
+            // record and reads with none. Nothing of it is on a route, which is also the answer
+            // for a record read before the cancel, whose canceled versions the loop below passes
+            // over (IKE-Network/ike-issues#1444).
+            return Latest.empty();
         }
 
         final MutableList<EntityVersion> latestVersionList = Lists.mutable.ofInitialCapacity(Math.min(versions.size(), 4));
