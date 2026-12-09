@@ -82,8 +82,27 @@ public class Transaction implements Comparable<Transaction> {
     private volatile long basisPathNid;
     private volatile long recordAuthorNid;
     private volatile boolean recorded;
-    /** Rebuilt from its record at startup: its versions are matched by stamp alone. */
+    /**
+     * Rebuilt at startup, from its record or by {@link #adoptUnowned}: its versions are matched
+     * by stamp alone.
+     */
     private volatile boolean restored;
+    /**
+     * Made at startup for pending work no transaction owned ({@link #adoptUnowned}). It keeps no
+     * record: it is made again, with the same identity, each time the store opens until its work
+     * is published or discarded.
+     */
+    private volatile boolean adopted;
+    /**
+     * An adopted transaction's stamps by their tuple, so a writer that continues it lands on the
+     * pending version's own stamp: they were minted by a transaction now gone, and their UUIDs do
+     * not derive from this one's. Empty for every other transaction.
+     */
+    private final java.util.Map<StampTuple, UUID> adoptedStamps = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** A stamp's state, author, module and path, by nid. */
+    private record StampTuple(long stateNid, long authorNid, long moduleNid, long pathNid) {
+    }
     /**
      * Left pending until the person publishes or discards it (IKE-Network/ike-issues#1326): its
      * work may be continued by another writer that leaves its own work pending. Rebuilt
@@ -385,6 +404,13 @@ public class Transaction implements Comparable<Transaction> {
      */
     public StampEntity getStamp(State state, long time, PublicId authorId, PublicId moduleId, PublicId pathId) {
         checkState(state, time, authorId == null, moduleId == null, pathId == null);
+        if (time == Long.MAX_VALUE && !adoptedStamps.isEmpty()) {
+            UUID adoptedStamp = adoptedStamps.get(new StampTuple(state.nid(), PrimitiveData.nid(authorId),
+                    PrimitiveData.nid(moduleId), PrimitiveData.nid(pathId)));
+            if (adoptedStamp != null) {
+                return Entity.getStamp(stampNid(adoptedStamp));
+            }
+        }
         UUID stampUuid = time == Long.MAX_VALUE
                 ? UuidT5Generator.forTransaction(transactionUuid, state.publicId(), time, authorId, moduleId, pathId)
                 : Stamp.stampUuidOf(state, time, authorId, moduleId, pathId);
@@ -824,14 +850,25 @@ public class Transaction implements Comparable<Transaction> {
     }
 
     /**
-     * Whether this transaction was rebuilt from its record when the store opened: work a restart
-     * interrupted, which an editor taking up one of its components continues in this transaction
-     * rather than opening a second one beside it.
+     * Whether this transaction was rebuilt when the store opened: from its record, work a restart
+     * interrupted, or {@linkplain #adopted() adopted} for pending work that had no record. An
+     * editor taking up one of its components continues it rather than opening a second one
+     * beside it.
      *
      * @return {@code true} for a transaction rebuilt at startup
      */
     public boolean rebuiltFromRecord() {
         return restored;
+    }
+
+    /**
+     * Whether this transaction was made when the store opened for pending work no transaction
+     * owned ({@link #adoptUnowned}): its versions' own transaction left no record in the store.
+     *
+     * @return {@code true} for an adopted transaction
+     */
+    public boolean adopted() {
+        return adopted;
     }
 
     /**
@@ -899,6 +936,84 @@ public class Transaction implements Comparable<Transaction> {
                 }
             }
         });
+    }
+
+    /** The name an {@linkplain #adopted() adopted} transaction is made with. */
+    public static final String ADOPTED_NAME = "Pending work with no transaction record";
+
+    /**
+     * Takes each uncommitted stamp no open transaction owns into a transaction, one for each
+     * author, module and path, so pending work whose own transaction left no record in the store
+     * has an owner again: a person can review it, and publish or discard it. Such work arrives in
+     * a change set that carried its versions without its session's transaction record (a knowledge
+     * base's extension, merged from the sessions that authored it, keeps its own module only), or
+     * was written in a load phase, which keeps no record. Called when the store opens, after
+     * {@link #restoreOpen} and after any cancelling of uncommitted stamps the deployment asked for,
+     * so only work that would otherwise have no owner is adopted, and none is cancelled: pending
+     * work survives a restart.
+     *
+     * <p>An adopted transaction keeps no record. It is made again, with the same identity, derived
+     * from its stamps, each time the store opens, until its work is published or discarded. Its
+     * components are found by one pass over the store, made only when such a stamp exists.
+     *
+     * @param entities the entity service of the store just opened
+     * @return the number of transactions adopted
+     */
+    public static int adoptUnowned(EntityService entities) {
+        java.util.Set<UUID> owned = new java.util.HashSet<>();
+        for (Transaction transaction : activeTransactions) {
+            if (transaction.isOpen()) {
+                owned.addAll(transaction.stampsInTransaction);
+            }
+        }
+        record Owner(long authorNid, long moduleNid, long pathNid) {
+        }
+        java.util.Map<Owner, java.util.List<PendingWork.Pending>> unowned = new java.util.LinkedHashMap<>();
+        for (PendingWork.Pending pending : PendingWork.find(entities, stamp -> {
+            for (UUID stampUuid : stamp.asUuidArray()) {
+                if (owned.contains(stampUuid)) {
+                    return false;
+                }
+            }
+            return true;
+        })) {
+            StampEntity<?> stamp = pending.stamp();
+            unowned.computeIfAbsent(new Owner(stamp.authorNid(), stamp.moduleNid(), stamp.pathNid()),
+                    _ -> new java.util.ArrayList<>()).add(pending);
+        }
+
+        int adopted = 0;
+        for (java.util.Map.Entry<Owner, java.util.List<PendingWork.Pending>> entry : unowned.entrySet()) {
+            Owner owner = entry.getKey();
+            // In the order of the stamps' least UUIDs, as found: the identity is the same at every start.
+            StringBuilder identity = new StringBuilder(ADOPTED_NAME);
+            for (PendingWork.Pending pending : entry.getValue()) {
+                identity.append(' ').append(pending.stamp().publicId().leastUuid());
+            }
+            UUID transactionUuid = UUID.nameUUIDFromBytes(identity.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            if (forUuid(transactionUuid).isPresent()) {
+                continue;
+            }
+            Transaction transaction = new Transaction(transactionUuid, ADOPTED_NAME);
+            transaction.recordAuthorNid = owner.authorNid();
+            transaction.basisPathNid = owner.pathNid();
+            transaction.restored = true;
+            transaction.adopted = true;
+            transaction.leftPending = true;
+            for (PendingWork.Pending pending : entry.getValue()) {
+                StampEntity<?> stamp = pending.stamp();
+                // A stamp a transaction minted has the one UUID; any of a stamp's UUIDs names it.
+                UUID stampUuid = stamp.publicId().leastUuid();
+                transaction.stampsInTransaction.add(stampUuid);
+                transaction.adoptedStamps.putIfAbsent(new StampTuple(stamp.state().nid(), stamp.authorNid(),
+                        stamp.moduleNid(), stamp.pathNid()), stampUuid);
+                for (long componentNid : pending.componentNids()) {
+                    transaction.componentsInTransaction.add(componentNid);
+                }
+            }
+            adopted++;
+        }
+        return adopted;
     }
 
     /**

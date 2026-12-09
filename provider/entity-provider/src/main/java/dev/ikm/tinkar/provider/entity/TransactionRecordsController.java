@@ -36,6 +36,10 @@ import java.util.concurrent.CompletableFuture;
  *   <li>rebuilds each transaction whose record in the store says it is open;</li>
  *   <li>then, when the deployment asks for it ({@link ServiceKeys#CANCEL_UNCOMMITTED_STAMPS_AT_STARTUP}),
  *       cancels the uncommitted stamps no transaction owns, so an open transaction's are spared;</li>
+ *   <li>then takes the uncommitted stamps no transaction owns still into transactions of their own
+ *       ({@link Transaction#adoptUnowned}), so pending work whose transaction left no record, as a
+ *       change set without its session's record brings, can be published or discarded rather
+ *       than sit with no owner;</li>
  *   <li>and registers a save step, ahead of the others, that brings each open transaction's
  *       record up to date with the components it has written, which saving the store runs before
  *       it stops.</li>
@@ -61,6 +65,11 @@ public class TransactionRecordsController implements ServiceLifecycle {
         if (ServiceProperties.get(ServiceKeys.CANCEL_UNCOMMITTED_STAMPS_AT_STARTUP, Boolean.FALSE)
                 && entities instanceof EntityProvider provider) {
             provider.cancelUncommittedStamps();
+        }
+        int adopted = Transaction.adoptUnowned(entities);
+        if (adopted > 0) {
+            LOG.info("Took pending work with no transaction record into {} transaction(s), to publish or discard",
+                    adopted);
         }
         // First among the save steps: the record versions it writes must reach the change-set
         // writer before that writer's own save flushes, or they are written as the store stops.
