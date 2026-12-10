@@ -21,14 +21,18 @@ import dev.ikm.tinkar.common.util.uuid.UuidT5Generator;
 import dev.ikm.tinkar.importer.ImportException;
 import dev.ikm.tinkar.importer.gsrs.GsrsTerms.KnownSource;
 import dev.ikm.tinkar.importer.gsrs.GsrsTerms.Shared;
+import dev.ikm.tinkar.importer.gsrs.GsrsTerms.SharedPattern;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -249,6 +253,72 @@ class SubstanceTest {
                     {"uuid":"%s","definitionType":"PRIMARY","substanceClass":"chemical","names":[],"codes":[%s]}
                     """.formatted(UUID_TEXT, bad))), bad);
         }
+    }
+
+    @Test
+    void readsAChemicalsStructure() throws Exception {
+        Substance substance = Substance.of(record("""
+                {"uuid":"%s","definitionType":"PRIMARY","substanceClass":"chemical",
+                 "structure":{"smiles":"[Na+]","formula":"Na","charge":1,"mwt":"22.98977","count":1.0,
+                              "stereochemistry":"ACHIRAL","opticalActivity":"NONE","molfile":"left out"}}
+                """.formatted(UUID_TEXT)));
+        Substance.Structure structure = substance.structure().orElseThrow();
+        assertEquals("[Na+]", structure.smiles());
+        assertEquals("Na", structure.formula());
+        assertEquals(1, structure.charge(), "the ion, not metallic sodium");
+        assertEquals(new BigDecimal("22.98977"), structure.molecularWeight(), "exactly as GSRS gives it");
+        assertEquals("ACHIRAL", structure.stereochemistry());
+        assertEquals("NONE", structure.opticalActivity());
+    }
+
+    @Test
+    void readsNoStructureWhenTheRecordHasNone() throws Exception {
+        for (String structure : List.of("", ",\"structure\":null")) {
+            Substance substance = Substance.of(record("""
+                    {"uuid":"%s","definitionType":"PRIMARY","substanceClass":"protein"%s}
+                    """.formatted(UUID_TEXT, structure)));
+            assertEquals(Optional.empty(), substance.structure(), structure);
+        }
+    }
+
+    @Test
+    void refusesAnIncompleteStructure() {
+        String complete = "\"smiles\":\"C\",\"formula\":\"CH4\",\"charge\":0,\"mwt\":\"16.04\","
+                + "\"stereochemistry\":\"ACHIRAL\",\"opticalActivity\":\"NONE\"";
+        for (String structure : List.of(
+                complete.replace("\"smiles\":\"C\",", ""),
+                complete.replace("\"formula\":\"CH4\",", ""),
+                complete.replace("\"charge\":0,", ""),
+                complete.replace("\"charge\":0", "\"charge\":0.5"),
+                complete.replace("\"mwt\":\"16.04\",", ""),
+                complete.replace("16.04", "heavy"),
+                complete.replace("\"stereochemistry\":\"ACHIRAL\",", ""),
+                complete.replace(",\"opticalActivity\":\"NONE\"", ""))) {
+            assertThrows(ImportException.class, () -> Substance.of(record("""
+                    {"uuid":"%s","definitionType":"PRIMARY","substanceClass":"chemical","structure":{%s}}
+                    """.formatted(UUID_TEXT, structure))), structure);
+        }
+    }
+
+    @Test
+    void definesTheChemicalStructurePatternsConceptsUnderModelConcept() {
+        UUID namespace = UUID.fromString(GsrsTerms.DEFAULT_NAMESPACE);
+        List<Shared> structureConcepts = List.of(Shared.STRUCTURED_SUBSTANCE, Shared.STRUCTURAL_DEFINITION,
+                Shared.SMILES, Shared.ATOM_CONNECTIVITY, Shared.MOLECULAR_FORMULA, Shared.ELEMENTAL_COMPOSITION,
+                Shared.NET_CHARGE, Shared.IONIC_STATE, Shared.MOLECULAR_WEIGHT, Shared.MOLECULAR_MASS,
+                Shared.STEREOCHEMISTRY, Shared.SPATIAL_ARRANGEMENT, Shared.OPTICAL_ACTIVITY, Shared.LIGHT_ROTATION);
+        for (Shared shared : structureConcepts) {
+            assertEquals(GsrsTerms.MODEL_CONCEPT.publicId(), shared.parent(namespace), shared.name());
+        }
+        Set<UUID> minted = new HashSet<>();
+        for (Shared shared : Shared.values()) {
+            assertTrue(minted.add(shared.uuid(namespace)), shared.name());
+        }
+        for (SharedPattern pattern : SharedPattern.values()) {
+            assertTrue(minted.add(pattern.uuid(namespace)), pattern.name());
+        }
+        assertEquals(SharedPattern.CHEMICAL_STRUCTURE.uuid(namespace),
+                UuidT5Generator.get(namespace, "shared|chemical structure"));
     }
 
     @Test

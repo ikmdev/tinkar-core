@@ -21,6 +21,7 @@ import dev.ikm.tinkar.common.util.uuid.UuidT5Generator;
 import dev.ikm.tinkar.terms.ConceptFacade;
 import dev.ikm.tinkar.terms.EntityProxy;
 import dev.ikm.tinkar.terms.KernelConcept;
+import dev.ikm.tinkar.terms.PatternFacade;
 
 import java.util.Optional;
 import java.util.UUID;
@@ -28,7 +29,8 @@ import java.util.UUID;
 /**
  * The identities the GSRS importer mints, and the starter-set concepts it states them under.
  * Every identity is a type 5 UUID: the importer's own concepts (its module, author, roots, the
- * substance classes, and its identifier sources) from the namespace and a {@code shared|} key, an
+ * substance classes, its identifier sources, and the concepts and pattern of a chemical structure)
+ * and its patterns from the namespace and a {@code shared|} key, an
  * identifier source per GSRS code system from the namespace and the system's name (unless another
  * knowledge base already defines it: a {@link KnownSource}, which keeps its identity), a substance
  * from the namespace and the UUID GSRS gives it, and each of a substance's semantics from the
@@ -47,6 +49,10 @@ public final class GsrsTerms {
     /** The starter set's Module (SOLOR), every module's parent. */
     public static final EntityProxy.Concept MODULE_SOLOR =
             EntityProxy.Concept.make("Module (SOLOR)", PublicIds.of("40d1c869-b509-32f8-b735-836eac577a67"));
+
+    /** The starter set's Model concept (SOLOR), under which a pattern's meanings and purposes are stated. */
+    public static final EntityProxy.Concept MODEL_CONCEPT =
+            EntityProxy.Concept.make("Model concept (SOLOR)", PublicIds.of("7bbd4210-381c-11e7-9598-0800200c9a66"));
 
     /** The starter set's Acceptable (SOLOR), the acceptability of a name that is not preferred. */
     public static final EntityProxy.Concept ACCEPTABLE =
@@ -88,7 +94,35 @@ public final class GsrsTerms {
         /** Identifier source of the UUID GSRS gives every substance, approved or not. */
         GSRS_UUID("gsrs uuid", "GSRS substance UUID (GSRS)", "GSRS substance UUID"),
         /** Identifier source of a name GSRS types as a code, such as a manufacturer's research code. */
-        CODE_NAME("code name", "GSRS code name (GSRS)", "GSRS code name");
+        CODE_NAME("code name", "GSRS code name (GSRS)", "GSRS code name"),
+        /** What a chemical structure semantic's referenced component is: the substance the structure defines. */
+        STRUCTURED_SUBSTANCE("structured substance", "Structured substance (GSRS)", "Structured substance"),
+        /** Why a chemical structure semantic exists: to define a substance by its molecule. */
+        STRUCTURAL_DEFINITION("structural definition", "Structural definition (GSRS)", "Structural definition"),
+        /** What a chemical structure's first field is: the molecule in SMILES. */
+        SMILES("smiles", "SMILES (GSRS)", "SMILES"),
+        /** Why the SMILES is recorded: to say which atoms the molecule has and how they are bonded. */
+        ATOM_CONNECTIVITY("atom connectivity", "Atom connectivity (GSRS)", "Atom connectivity"),
+        /** What a chemical structure's second field is: the molecular formula. */
+        MOLECULAR_FORMULA("molecular formula", "Molecular formula (GSRS)", "Molecular formula"),
+        /** Why the formula is recorded: to say how many atoms of each element the molecule has. */
+        ELEMENTAL_COMPOSITION("elemental composition", "Elemental composition (GSRS)", "Elemental composition"),
+        /** What a chemical structure's third field is: the molecule's net charge. */
+        NET_CHARGE("net charge", "Net charge (GSRS)", "Net charge"),
+        /** Why the charge is recorded: to tell an ion from its neutral species, such as Na+ from Na. */
+        IONIC_STATE("ionic state", "Ionic state (GSRS)", "Ionic state"),
+        /** What a chemical structure's fourth field is: the molecular weight. */
+        MOLECULAR_WEIGHT("molecular weight", "Molecular weight (GSRS)", "Molecular weight"),
+        /** Why the weight is recorded: to give the molecule's mass. */
+        MOLECULAR_MASS("molecular mass", "Molecular mass (GSRS)", "Molecular mass"),
+        /** What a chemical structure's fifth field is: the stereochemistry, as GSRS names it. */
+        STEREOCHEMISTRY("stereochemistry", "Stereochemistry (GSRS)", "Stereochemistry"),
+        /** Why the stereochemistry is recorded: to say how the molecule's atoms are arranged in space. */
+        SPATIAL_ARRANGEMENT("spatial arrangement", "Spatial arrangement (GSRS)", "Spatial arrangement"),
+        /** What a chemical structure's sixth field is: the optical activity, as GSRS names it. */
+        OPTICAL_ACTIVITY("optical activity", "Optical activity (GSRS)", "Optical activity"),
+        /** Why the optical activity is recorded: to say which way the substance rotates polarized light. */
+        LIGHT_ROTATION("light rotation", "Rotation of polarized light (GSRS)", "Rotation of polarized light");
 
         private final String key;
         private final String fullyQualifiedName;
@@ -153,6 +187,9 @@ public final class GsrsTerms {
                 case CHEMICAL, PROTEIN, NUCLEIC_ACID, POLYMER, MIXTURE, STRUCTURALLY_DIVERSE, SPECIFIED_SUBSTANCE_G1,
                      CONCEPT -> PublicIds.of(SUBSTANCE.uuid(namespace));
                 case UNII, GSRS_UUID, CODE_NAME -> KernelConcept.IDENTIFIER_SOURCE.publicId();
+                case STRUCTURED_SUBSTANCE, STRUCTURAL_DEFINITION, SMILES, ATOM_CONNECTIVITY, MOLECULAR_FORMULA,
+                     ELEMENTAL_COMPOSITION, NET_CHARGE, IONIC_STATE, MOLECULAR_WEIGHT, MOLECULAR_MASS, STEREOCHEMISTRY,
+                     SPATIAL_ARRANGEMENT, OPTICAL_ACTIVITY, LIGHT_ROTATION -> MODEL_CONCEPT.publicId();
             };
         }
 
@@ -175,6 +212,68 @@ public final class GsrsTerms {
                 case "concept" -> CONCEPT;
                 default -> null;
             });
+        }
+    }
+
+    /**
+     * The importer's own patterns, each minted from the import's namespace and its key like a
+     * {@link Shared} concept.
+     */
+    public enum SharedPattern {
+        /**
+         * A chemical's structure, as GSRS defines it: the SMILES (string), the molecular formula
+         * (string), the net charge (integer), the molecular weight (decimal, exactly as GSRS gives
+         * it), the stereochemistry (string) and the optical activity (string), each as GSRS writes
+         * it. One semantic per chemical, about the substance.
+         */
+        CHEMICAL_STRUCTURE("chemical structure", "Chemical structure (GSRS)", "Chemical structure");
+
+        private final String key;
+        private final String fullyQualifiedName;
+        private final String regularName;
+
+        SharedPattern(String key, String fullyQualifiedName, String regularName) {
+            this.key = key;
+            this.fullyQualifiedName = fullyQualifiedName;
+            this.regularName = regularName;
+        }
+
+        /**
+         * The pattern's UUID in a namespace.
+         *
+         * @param namespace the import's namespace
+         * @return the UUID
+         */
+        public UUID uuid(UUID namespace) {
+            return UuidT5Generator.get(namespace, "shared|" + key);
+        }
+
+        /**
+         * The pattern, as a proxy, in a namespace.
+         *
+         * @param namespace the import's namespace
+         * @return the proxy
+         */
+        public PatternFacade pattern(UUID namespace) {
+            return EntityProxy.Pattern.make(fullyQualifiedName, PublicIds.of(uuid(namespace)));
+        }
+
+        /**
+         * The pattern's fully qualified name.
+         *
+         * @return the name
+         */
+        public String fullyQualifiedName() {
+            return fullyQualifiedName;
+        }
+
+        /**
+         * The pattern's regular name.
+         *
+         * @return the name
+         */
+        public String regularName() {
+            return regularName;
         }
     }
 

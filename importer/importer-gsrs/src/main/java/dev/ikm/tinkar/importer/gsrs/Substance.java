@@ -18,6 +18,7 @@ package dev.ikm.tinkar.importer.gsrs;
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.ikm.tinkar.importer.ImportException;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -31,7 +32,8 @@ import java.util.UUID;
 /**
  * What the importer reads of a GSRS substance record: its UUID, whether it is a primary
  * definition or an alternative definition of another substance, its class, its UNII when it has
- * one, its names and its codes. The rest of the record (structure, relationships, ...) is not read.
+ * one, its names, its codes and, for a chemical, its structure. The rest of the record (moieties,
+ * relationships, ...) is not read.
  *
  * @param uuid           the UUID GSRS gives the substance
  * @param primary        true for a primary definition; false for an alternative definition, which
@@ -40,9 +42,10 @@ import java.util.UUID;
  * @param unii           the UNII ({@code approvalID}), which only approved substances have
  * @param names          the names, in record order
  * @param codes          the codes, in record order
+ * @param structure      the structure, which only chemicals have
  */
 public record Substance(UUID uuid, boolean primary, String substanceClass, Optional<String> unii, List<Name> names,
-                        List<Code> codes) {
+                        List<Code> codes, Optional<Structure> structure) {
 
     /** The GSRS type of a name that is a code, such as a manufacturer's research code. */
     public static final String CODE_NAME_TYPE = "cd";
@@ -98,6 +101,65 @@ public record Substance(UUID uuid, boolean primary, String substanceClass, Optio
     }
 
     /**
+     * A chemical's structure, as GSRS defines it: the molecule as a whole, every moiety together.
+     * The molfile, which draws the same molecule, and the moieties, the molecule's separate parts,
+     * are not read.
+     *
+     * @param smiles          the molecule in SMILES
+     * @param formula         the molecular formula, as GSRS writes it ({@code C6H6O24P6.9Na.3H})
+     * @param charge          the net charge
+     * @param molecularWeight the molecular weight, exactly as GSRS gives it
+     * @param stereochemistry the stereochemistry, as GSRS names it ({@code ACHIRAL}, {@code ABSOLUTE},
+     *                        {@code RACEMIC}, ...)
+     * @param opticalActivity the optical activity, as GSRS names it ({@code UNSPECIFIED}, {@code (+)},
+     *                        ...)
+     */
+    public record Structure(String smiles, String formula, int charge, BigDecimal molecularWeight,
+                            String stereochemistry, String opticalActivity) {
+
+        /**
+         * Validates.
+         */
+        public Structure {
+            Objects.requireNonNull(smiles, "smiles");
+            Objects.requireNonNull(formula, "formula");
+            Objects.requireNonNull(molecularWeight, "molecularWeight");
+            Objects.requireNonNull(stereochemistry, "stereochemistry");
+            Objects.requireNonNull(opticalActivity, "opticalActivity");
+        }
+
+        /**
+         * Reads a record's structure.
+         *
+         * @param uuid      the record's UUID, for messages
+         * @param structure the record's {@code structure}
+         * @return the structure
+         * @throws ImportException when a field is missing, or the charge or molecular weight is not a
+         *                         number
+         */
+        static Structure of(String uuid, JsonNode structure) {
+            JsonNode charge = structure.get("charge");
+            if (charge == null || !charge.canConvertToInt() || !charge.isIntegralNumber()) {
+                throw new ImportException("GSRS record " + uuid + " has a structure with no whole-number charge");
+            }
+            String molecularWeight = required(uuid, structure, "mwt");
+            try {
+                return new Structure(required(uuid, structure, "smiles"), required(uuid, structure, "formula"),
+                        charge.intValue(), new BigDecimal(molecularWeight),
+                        required(uuid, structure, "stereochemistry"), required(uuid, structure, "opticalActivity"));
+            } catch (NumberFormatException e) {
+                throw new ImportException("GSRS record " + uuid + " has a structure whose mwt is not a number: "
+                        + molecularWeight, e);
+            }
+        }
+
+        private static String required(String uuid, JsonNode structure, String field) {
+            return text(structure, field).orElseThrow(() ->
+                    new ImportException("GSRS record " + uuid + " has a structure with no " + field));
+        }
+    }
+
+    /**
      * One of a substance's names.
      *
      * @param uuid        the UUID GSRS gives the name, stable across releases
@@ -149,6 +211,7 @@ public record Substance(UUID uuid, boolean primary, String substanceClass, Optio
         Objects.requireNonNull(unii, "unii");
         names = List.copyOf(Objects.requireNonNull(names, "names"));
         codes = List.copyOf(Objects.requireNonNull(codes, "codes"));
+        Objects.requireNonNull(structure, "structure");
     }
 
     /**
@@ -157,7 +220,8 @@ public record Substance(UUID uuid, boolean primary, String substanceClass, Optio
      * @param record the record's JSON, as the dump holds it
      * @return the substance
      * @throws ImportException when the record has no UUID, definition type or class, a name has no
-     *                         text or no UUID, or a code has no UUID, system or code
+     *                         text or no UUID, a code has no UUID, system or code, or a structure
+     *                         lacks a field
      */
     public static Substance of(JsonNode record) {
         String uuid = text(record, "uuid").orElseThrow(() -> new ImportException("A GSRS record has no uuid"));
@@ -199,13 +263,16 @@ public record Substance(UUID uuid, boolean primary, String substanceClass, Optio
                 throw new ImportException("GSRS record " + uuid + " has a code whose uuid is not a UUID: " + codeUuid, e);
             }
         }
+        JsonNode structure = record.get("structure");
+        Optional<Structure> read = structure == null || !structure.isObject() ? Optional.empty()
+                : Optional.of(Structure.of(uuid, structure));
         try {
             return new Substance(UUID.fromString(uuid), switch (definitionType) {
                 case "PRIMARY" -> true;
                 case "ALTERNATIVE" -> false;
                 default -> throw new ImportException("GSRS record " + uuid + " has definitionType " + definitionType
                         + ", neither PRIMARY nor ALTERNATIVE");
-            }, substanceClass, text(record, "approvalID"), names, codes);
+            }, substanceClass, text(record, "approvalID"), names, codes, read);
         } catch (IllegalArgumentException e) {
             throw new ImportException("GSRS record has a uuid that is not a UUID: " + uuid, e);
         }

@@ -21,12 +21,15 @@ import dev.ikm.tinkar.entity.builder.ActiveStamp;
 import dev.ikm.tinkar.entity.builder.Stamp;
 import dev.ikm.tinkar.importer.ImportException;
 import dev.ikm.tinkar.importer.StoreWriter;
+import dev.ikm.tinkar.importer.StoreWriter.FieldDefinition;
 import dev.ikm.tinkar.importer.gsrs.GsrsTerms.KnownSource;
 import dev.ikm.tinkar.importer.gsrs.GsrsTerms.Shared;
+import dev.ikm.tinkar.importer.gsrs.GsrsTerms.SharedPattern;
 import dev.ikm.tinkar.terms.ConceptFacade;
 import dev.ikm.tinkar.terms.EntityProxy;
 import dev.ikm.tinkar.terms.KernelConcept;
 import dev.ikm.tinkar.terms.KernelPattern;
+import dev.ikm.tinkar.terms.PatternFacade;
 import org.eclipse.collections.api.factory.Lists;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,8 +47,9 @@ import java.util.UUID;
  * <p>Before the first substance, the importer's own concepts ({@link Shared}): its module under
  * the starter set's Module, its author under User, its root under the root vertex, Substance under
  * the root, a concept per substance class under Substance, and the UNII and GSRS UUID identifier
- * and GSRS code name identifier sources under Identifier Source. Each is named by a fully qualified
- * and a regular name. An identifier source per GSRS code system is written, the same way, before
+ * and GSRS code name identifier sources under Identifier Source, and the meanings and purposes of
+ * the chemical structure pattern under Model concept; then that pattern. Each is named by a fully
+ * qualified and a regular name. An identifier source per GSRS code system is written, the same way, before
  * the first code in it; a code system another knowledge base already has a source for (a
  * {@link KnownSource}, such as RxNorm's RxCUI) is written under that source instead.
  *
@@ -58,8 +62,9 @@ import java.util.UUID;
  * each under its code system's identifier source and identified by the UUID GSRS gives the code,
  * and by each of its {@linkplain Substance#codeNameIdentifiers() code names}, under GSRS code
  * name. A code whose type says something other than that it identifies the substance is
- * {@linkplain Substance#codesLeftOut() counted and left out}. Its structure and relationships are
- * not written yet.
+ * {@linkplain Substance#codesLeftOut() counted and left out}. A chemical's
+ * {@linkplain Substance.Structure structure} is written as one {@link SharedPattern#CHEMICAL_STRUCTURE}
+ * semantic about it. Its moieties and relationships are not written yet.
  *
  * <p>Every version is written under one stamp: the release date at noon UTC, GSRS's author and
  * module, the import's path.
@@ -75,6 +80,8 @@ final class SubstanceWriter {
     private final Map<String, ConceptFacade> codeSystems = new HashMap<>();
     private final Map<String, Long> codesBySystem = new TreeMap<>();
     private final Map<String, Long> codesLeftOut = new TreeMap<>();
+    private final PatternFacade chemicalStructure;
+    private long structures;
     private long codeNameIdentifiers;
     private long codeNameRepeats;
     private long substances;
@@ -98,6 +105,7 @@ final class SubstanceWriter {
         this.writer = writer;
         this.namespace = namespace;
         this.stamp = new ActiveStamp(releaseTime, Shared.AUTHOR.concept(namespace), Shared.MODULE.concept(namespace), path);
+        this.chemicalStructure = SharedPattern.CHEMICAL_STRUCTURE.pattern(namespace);
     }
 
     /**
@@ -108,6 +116,7 @@ final class SubstanceWriter {
     Map<String, Long> details() {
         Map<String, Long> details = new LinkedHashMap<>();
         details.put("shared concepts", (long) Shared.values().length);
+        details.put("shared patterns", (long) SharedPattern.values().length);
         details.put("substances", substances);
         byClass.forEach((substanceClass, count) -> details.put("substances: " + substanceClass, count));
         details.put("UNII identifiers", uniiIdentifiers);
@@ -122,11 +131,12 @@ final class SubstanceWriter {
         codesLeftOut.forEach((reason, count) -> details.put("codes left out: " + reason, count));
         details.put("code names written as identifiers", codeNameIdentifiers);
         details.put("code names left out as repeats", codeNameRepeats);
+        details.put("chemical structures", structures);
         return details;
     }
 
     /**
-     * Writes the importer's own concepts, once.
+     * Writes the importer's own concepts and then its pattern, once.
      */
     void shared() {
         if (sharedWritten) {
@@ -139,6 +149,21 @@ final class SubstanceWriter {
             describe(nid, uuid, shared.fullyQualifiedName(), shared.regularName());
             writer.statedParent(stamp, PublicIds.of(uuid), shared.parent(namespace));
         }
+        UUID patternUuid = SharedPattern.CHEMICAL_STRUCTURE.uuid(namespace);
+        long patternNid = writer.pattern(stamp, PublicIds.of(patternUuid),
+                Shared.STRUCTURED_SUBSTANCE.concept(namespace), Shared.STRUCTURAL_DEFINITION.concept(namespace), List.of(
+                        field(Shared.SMILES, Shared.ATOM_CONNECTIVITY, KernelConcept.STRING),
+                        field(Shared.MOLECULAR_FORMULA, Shared.ELEMENTAL_COMPOSITION, KernelConcept.STRING),
+                        field(Shared.NET_CHARGE, Shared.IONIC_STATE, KernelConcept.INTEGER_FIELD),
+                        field(Shared.MOLECULAR_WEIGHT, Shared.MOLECULAR_MASS, KernelConcept.DECIMAL_FIELD),
+                        field(Shared.STEREOCHEMISTRY, Shared.SPATIAL_ARRANGEMENT, KernelConcept.STRING),
+                        field(Shared.OPTICAL_ACTIVITY, Shared.LIGHT_ROTATION, KernelConcept.STRING)));
+        describe(patternNid, patternUuid, SharedPattern.CHEMICAL_STRUCTURE.fullyQualifiedName(),
+                SharedPattern.CHEMICAL_STRUCTURE.regularName());
+    }
+
+    private FieldDefinition field(Shared meaning, Shared purpose, ConceptFacade dataType) {
+        return new FieldDefinition(meaning.concept(namespace), purpose.concept(namespace), dataType);
     }
 
     /**
@@ -191,6 +216,12 @@ final class SubstanceWriter {
         }
         codeNameIdentifiers += codeNames.size();
         codeNameRepeats += codes - codeNames.size();
+        substance.structure().ifPresent(structure -> {
+            writer.semantic(stamp, PublicIds.of(UuidT5Generator.get(uuid, "structure")), chemicalStructure, nid,
+                    Lists.immutable.of(structure.smiles(), structure.formula(), structure.charge(),
+                            structure.molecularWeight(), structure.stereochemistry(), structure.opticalActivity()));
+            structures++;
+        });
         writer.statedParent(stamp, PublicIds.of(uuid), PublicIds.of(substanceClass.uuid(namespace)));
         byClass.merge(substance.substanceClass(), 1L, Long::sum);
         if (!substance.named()) {
