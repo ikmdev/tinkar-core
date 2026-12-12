@@ -11,9 +11,11 @@ import dev.ikm.tinkar.common.service.TrackingCallable;
 import dev.ikm.tinkar.common.sets.ConcurrentHashSet;
 import dev.ikm.tinkar.common.util.uuid.UuidT5Generator;
 import dev.ikm.tinkar.coordinate.logic.PremiseType;
+import dev.ikm.tinkar.coordinate.stamp.StampPosition;
 import dev.ikm.tinkar.coordinate.stamp.calculator.Latest;
 import dev.ikm.tinkar.coordinate.stamp.calculator.StampCalculator;
 import dev.ikm.tinkar.coordinate.view.ViewCoordinateRecord;
+import dev.ikm.tinkar.coordinate.view.calculator.ViewCalculator;
 import dev.ikm.tinkar.entity.*;
 import dev.ikm.tinkar.entity.graph.DiTreeEntity;
 import dev.ikm.tinkar.entity.graph.DiTreeIsomorphism;
@@ -28,6 +30,7 @@ import org.eclipse.collections.api.list.primitive.LongList;
 import org.eclipse.collections.api.list.primitive.MutableLongList;
 import org.eclipse.collections.api.set.primitive.ImmutableLongSet;
 import org.eclipse.collections.api.set.primitive.LongSet;
+import org.eclipse.collections.api.set.primitive.MutableLongSet;
 import org.eclipse.collections.impl.factory.primitive.LongLists;
 import org.eclipse.collections.impl.factory.primitive.LongSets;
 import org.slf4j.Logger;
@@ -35,6 +38,8 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -43,10 +48,24 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.StructuredTaskScope;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 
 import static dev.ikm.tinkar.common.service.PrimitiveData.SCOPED_PATTERN_PUBLICID_FOR_NID;
 import static dev.ikm.tinkar.common.service.PrimitiveData.calculateOptimalChunkSize;
 
+/**
+ * Writes what the reasoner inferred: each concept's inferred definition, its inferred parents and
+ * children, and the concepts it is equivalent to.
+ *
+ * <p>The results are written where the stated definitions were read: on the path of the view's
+ * position, at the view's time. At Latest that time is the commit's. For a view at an earlier
+ * moment it is that moment, so a view there reads the results, and a second classification there
+ * finds them and writes nothing.
+ *
+ * <p>A result is written only where the view reads none, or a retired one, or a different one. A
+ * concept the view reads a result for and the reasoner does not have loses it: a concept with no
+ * stated form has no inferred form.
+ */
 public class InferredResultsWriter {
 
 	private static final Logger LOG = LoggerFactory.getLogger(InferredResultsWriter.class);
@@ -62,6 +81,12 @@ public class InferredResultsWriter {
 	private Transaction updateTransaction;
 
 	private long updateStampNid;
+
+	/** The time of the results: the view's, which is {@link Long#MAX_VALUE} at Latest, the commit's time. */
+	private long resultTime;
+
+	/** The path of the results: the path of the view's position. */
+	private long resultPathNid;
 
 	private PatternEntity<PatternEntityVersion> inferredPattern;
 	private PatternEntity<PatternEntityVersion> inferredNavigationPattern;
@@ -238,9 +263,16 @@ public class InferredResultsWriter {
 		updateTransaction = Transaction.make("Reasoner results transaction");
 		EntityService.get().beginLoadPhase();
 		try {
-			StampEntity<?> updateStamp = updateTransaction.getStamp(State.ACTIVE,
+			// On the view's path at the view's time, where the stated definitions were read. A
+			// STAMP with a time of its own is committed when it is made, and what is written
+			// under it is final at the put: a write that fails part way at an earlier moment
+			// leaves what it wrote, and the next run there writes the rest.
+			StampPosition resultPosition = getViewCoordinateRecord().stampCoordinate().stampPosition();
+			resultTime = resultPosition.time();
+			resultPathNid = resultPosition.getPathForPositionNid();
+			StampEntity<?> updateStamp = updateTransaction.getStamp(State.ACTIVE, resultTime,
 					getViewCoordinateRecord().logicCoordinate().classifierNid() /* classifier authors inferred forms, not the user - ike-issues#753 */, getViewCoordinateRecord().getDefaultModuleNid(),
-					getViewCoordinateRecord().getDefaultPathNid());
+					resultPathNid);
 			updateStampNid = updateStamp.nid();
 
 
@@ -448,6 +480,7 @@ public class InferredResultsWriter {
 			} catch (InterruptedException e) {
 				throw new RuntimeException(e);
 			}
+			retireResultsOfUnclassified(conceptsToUpdate, conceptsWithInferredChanges, conceptsWithNavigationChanges);
 			updateTransaction.commit();
 
 		} catch (RuntimeException | Error failure) {
@@ -472,14 +505,90 @@ public class InferredResultsWriter {
 		if (emptyChildCount != null) {
 			LOG.info("Empty child sets observed: {}", emptyChildCount.get());
 		}
-		ViewCoordinateRecord commitCoordinate = getViewCoordinateRecord().withStampCoordinate(
-				getViewCoordinateRecord().stampCoordinate().withStampPositionTime(updateTransaction.commitTime()));
+		// The results are read at the commit's time when the view is at Latest, and at the view's
+		// own time when it is at an earlier moment.
+		ViewCoordinateRecord commitCoordinate = resultTime == Long.MAX_VALUE
+				? getViewCoordinateRecord().withStampCoordinate(
+						getViewCoordinateRecord().stampCoordinate().withStampPositionTime(updateTransaction.commitTime()))
+				: getViewCoordinateRecord();
 
 		progressUpdater.updateMessage("Wrote inferred results in " + progressUpdater.durationString());
 		return new ClassifierResults(rs.getReasonerConceptSet(),
 				conceptsWithInferredChanges.toImmutable(),
 				conceptsWithNavigationChanges.toImmutable(),
 				equivalentSets, commitCoordinate);
+	}
+
+	/**
+	 * Retires the inferred definition, and empties the inferred parents, children and
+	 * equivalences, of every concept the view reads a result for and the reasoner did not
+	 * classify. A concept with no stated form has no inferred form. Before this pass, a concept
+	 * whose stated definition was retired kept the results of its last classification, because
+	 * the passes above write only the concepts the reasoner has.
+	 *
+	 * <p>A retired concept that an active definition still names is one the reasoner has, with the
+	 * definition it last had, so its results stay. A second run finds nothing to retire: a retired
+	 * definition is not active, and emptied sets are empty.
+	 */
+	private void retireResultsOfUnclassified(ImmutableLongList classifiedConcepts,
+			MutableLongList conceptsWithInferredChanges, MutableLongList conceptsWithNavigationChanges) {
+		MutableLongSet classified = classifiedConcepts.toSet();
+		ViewCalculator view = rs.getViewCalculator();
+
+		List<SemanticEntityVersion> staleDefinitions = unclassifiedWithResult(view, classified,
+				inferredPattern.nid(), _ -> true);
+		if (!staleDefinitions.isEmpty()) {
+			long retireStampNid = updateTransaction.getStamp(State.INACTIVE, resultTime,
+					getViewCoordinateRecord().logicCoordinate().classifierNid(),
+					getViewCoordinateRecord().getDefaultModuleNid(), resultPathNid).nid();
+			for (SemanticEntityVersion stale : staleDefinitions) {
+				processSemantic(view.updateFields(stale.nid(), stale.fieldValues(), retireStampNid));
+				conceptsWithInferredChanges.add(stale.referencedComponentNid());
+			}
+		}
+
+		List<SemanticEntityVersion> staleNavigation = unclassifiedWithResult(view, classified,
+				inferredNavigationPattern.nid(), fields -> !((LongIdSet) fields.get(0)).isEmpty()
+						|| !((LongIdSet) fields.get(1)).isEmpty());
+		ImmutableList<Object> noChildrenNoParents = Lists.immutable.of(LongIds.set.empty(), LongIds.set.empty());
+		for (SemanticEntityVersion stale : staleNavigation) {
+			processSemantic(view.updateFields(stale.nid(), noChildrenNoParents, updateStampNid));
+			conceptsWithNavigationChanges.add(stale.referencedComponentNid());
+		}
+
+		int equivalencesEmptied = 0;
+		if (inferredEquivalencePattern != null) {
+			List<SemanticEntityVersion> staleEquivalences = unclassifiedWithResult(view, classified,
+					inferredEquivalencePattern.nid(), fields -> !((LongIdSet) fields.get(0)).isEmpty());
+			ImmutableList<Object> noEquivalents = Lists.immutable.of(LongIds.set.empty());
+			for (SemanticEntityVersion stale : staleEquivalences) {
+				processSemantic(view.updateFields(stale.nid(), noEquivalents, updateStampNid));
+			}
+			equivalencesEmptied = staleEquivalences.size();
+		}
+		LOG.info("Results of concepts the reasoner does not have: {} inferred definitions retired,"
+						+ " {} navigation semantics emptied, {} equivalence semantics emptied",
+				String.format("%,d", staleDefinitions.size()), String.format("%,d", staleNavigation.size()),
+				String.format("%,d", equivalencesEmptied));
+	}
+
+	/**
+	 * The versions the view reads, of the pattern's semantics, that are active, belong to a
+	 * concept the reasoner did not classify, and still have something to take away; in semantic
+	 * order, so two runs write them in the same order.
+	 */
+	private static List<SemanticEntityVersion> unclassifiedWithResult(ViewCalculator view, LongSet classified,
+			long patternNid, Predicate<ImmutableList<Object>> hasResult) {
+		List<SemanticEntityVersion> found = Collections.synchronizedList(new ArrayList<>());
+		view.forEachSemanticVersionOfPatternParallel(patternNid, (version, _) -> {
+			if (version.active() && !classified.contains(version.referencedComponentNid())
+					&& hasResult.test(version.fieldValues())) {
+				found.add(version);
+			}
+		});
+		List<SemanticEntityVersion> ordered = new ArrayList<>(found);
+		ordered.sort(Comparator.comparingLong(SemanticEntityVersion::nid));
+		return ordered;
 	}
 
 	private ImmutableLongList getSubList(LongList list, int start, int end) {
@@ -557,8 +666,12 @@ public class InferredResultsWriter {
 		if (nnf == null) {
 			return;
 		}
-		boolean same = true;
-		if (latestInferredSemantic.isPresent()) {
+		// Written when the view reads no inferred form for the concept, or a retired one: the
+		// form is then new at the view's position, whatever a later position has. Before, a
+		// form the view could not read was taken for unchanged, and a classification of an
+		// earlier moment left the concept without one.
+		boolean same = latestInferredSemantic.isPresent() && latestInferredSemantic.get().active();
+		if (same) {
 			DiTreeEntity latestInferredTree = (DiTreeEntity) latestInferredSemantic.get().fieldValues().get(0);
 			// Written unless the normal form is the latest inferred form exactly. The isomorphic
 			// analysis this replaced (a correlated tree, then equals) ran twice per concept and
