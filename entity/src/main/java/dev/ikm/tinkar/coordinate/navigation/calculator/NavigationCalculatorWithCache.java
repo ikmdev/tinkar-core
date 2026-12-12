@@ -52,13 +52,16 @@ import org.eclipse.collections.impl.factory.primitive.LongSets;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Arrays;
 import java.util.UUID;
 
 
 /**
  * TODO: Filter vertex concepts by status values.
  * TODO: Sort based on patterns in addition to natural order
- *  TODO: add cache of descendents, ancestors, and similar.
+ *
+ * <p>Descendants and ancestors are answered by the calculator's {@link NavigationHierarchy}, which
+ * holds the hierarchy in memory once a walk is large enough to repay reading it.
  */
 public class NavigationCalculatorWithCache implements NavigationCalculator {
     /**
@@ -70,6 +73,7 @@ public class NavigationCalculatorWithCache implements NavigationCalculator {
     private final StampCalculatorWithCache vertexStampCalculator;
     private final LanguageCalculatorWithCache languageCalculator;
     private final NavigationCoordinateRecord navigationCoordinate;
+    private volatile NavigationHierarchy hierarchy;
 
     public NavigationCalculatorWithCache(StampCoordinateRecord stampFilter,
                                          ImmutableList<LanguageCoordinateRecord> languageCoordinateList,
@@ -103,24 +107,6 @@ public class NavigationCalculatorWithCache implements NavigationCalculator {
         return languageCalculator;
     }
 
-    private void addDescendents(long conceptNid, MutableLongSet nidSet) {
-        if (!nidSet.contains(conceptNid)) {
-            childrenOf(conceptNid).forEach(childNid -> {
-                addDescendents(childNid, nidSet);
-                nidSet.add(childNid);
-            });
-        }
-    }
-
-    private void addAncestors(long conceptNid, MutableLongSet nidSet) {
-        if (!nidSet.contains(conceptNid)) {
-            parentsOf(conceptNid).forEach(parentNid -> {
-                addAncestors(parentNid, nidSet);
-                nidSet.add(parentNid);
-            });
-        }
-    }
-
     @Override
     public StampCalculatorWithCache vertexStampCalculator() {
         return this.vertexStampCalculator;
@@ -148,23 +134,39 @@ public class NavigationCalculatorWithCache implements NavigationCalculator {
 
     @Override
     public LongIdSet descendentsOf(long conceptNid) {
-        MutableLongSet nidSet = LongSets.mutable.empty();
-        addDescendents(conceptNid, nidSet);
-        return LongIds.set.of(nidSet.toArray());
+        return hierarchy().reach(conceptNid, true);
     }
 
     @Override
     public LongIdSet ancestorsOf(long conceptNid) {
-        MutableLongSet nidSet = LongSets.mutable.empty();
-        addAncestors(conceptNid, nidSet);
-        return LongIds.set.of(nidSet.toArray());
+        return hierarchy().reach(conceptNid, false);
+    }
+
+    @Override
+    public NavigationHierarchy hierarchy() {
+        NavigationHierarchy held = hierarchy;
+        if (held == null || !held.ofRunningKnowledgeBase()) {
+            held = NavigationHierarchy.of(this);
+            hierarchy = held;
+        }
+        return held;
+    }
+
+    /** The calculator that decides the version of a navigation semantic, and of a navigation pattern. */
+    StampCalculatorWithCache navigationSemanticStampCalculator() {
+        return stampCalculator;
     }
 
     @Override
     public LongIdSet kindOf(long conceptNid) {
-        MutableLongSet kindOfSet = LongSets.mutable.of(conceptNid);
-        kindOfSet.addAll(descendentsOf(conceptNid).toArray());
-        return LongIds.set.of(kindOfSet.toArray());
+        LongIdSet below = descendentsOf(conceptNid);
+        if (below.contains(conceptNid)) {
+            return below;
+        }
+        long[] descendants = below.toArray();
+        long[] kinds = Arrays.copyOf(descendants, descendants.length + 1);
+        kinds[descendants.length] = conceptNid;
+        return LongIds.set.of(kinds);
     }
 
     @Override
@@ -345,6 +347,7 @@ public class NavigationCalculatorWithCache implements NavigationCalculator {
         @Override
         public void reset() {
             SINGLETONS.invalidateAll();
+            NavigationHierarchy.reset();
         }
     }
 

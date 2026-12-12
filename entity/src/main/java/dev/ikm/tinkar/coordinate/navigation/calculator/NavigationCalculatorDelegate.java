@@ -111,6 +111,11 @@ public interface NavigationCalculatorDelegate extends NavigationCalculator, Lang
     }
 
     @Override
+    default NavigationHierarchy hierarchy() {
+        return navigationCalculator().hierarchy();
+    }
+
+    @Override
     default ImmutableList<Edge> sortedParentEdges(long conceptNid) {
         return navigationCalculator().sortedParentEdges(conceptNid);
     }

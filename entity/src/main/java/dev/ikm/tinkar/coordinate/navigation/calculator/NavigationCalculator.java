@@ -70,6 +70,15 @@ public interface NavigationCalculator extends StampCalculatorDelegate, LanguageC
 
     LongIdSet kindOf(long conceptNid);
 
+    /**
+     * The hierarchy this calculator reads, which answers questions about whole sets of concepts
+     * from memory: every concept below any concept of a set, above any, and one level away.
+     *
+     * @return the hierarchy of this calculator's STAMP coordinate, navigation patterns and vertex
+     * statuses
+     */
+    NavigationHierarchy hierarchy();
+
     default ImmutableList<Edge> parentEdges(ConceptFacade concept) {
         return parentEdges(concept.nid());
     }
