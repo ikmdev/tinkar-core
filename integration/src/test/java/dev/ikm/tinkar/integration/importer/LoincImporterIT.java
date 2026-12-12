@@ -154,13 +154,14 @@ class LoincImporterIT {
         long starterAuthor = nid("LOINC Starter Data Author");
         long releaseAuthor = nid("Regenstrief Institute, Inc. Author");
         // A starter concept under Attribute (an OWL sub-property axiom) and one under another parent (stated directly):
-        // each has its parent as exactly one stated axiom, written by the starter author on the Primordial module and path.
+        // each has its parent as exactly one stated axiom, written by the starter author on the Primordial module,
+        // on the release's path: the Primordial path is the starter set's alone.
         for (String name : List.of("Component", "Test Orderable", "Observable Entity", "LOINC Module")) {
             List<SemanticEntityVersion> axioms = versions(nid(name), KernelPattern.EL_PLUS_PLUS_STATED_AXIOMS_PATTERN.nid(), stamps);
             assertEquals(1, axioms.size(), name + " has its parent as one stated axiom");
             assertEquals(starterAuthor, axioms.getFirst().authorNid(), name + ": the starter data author");
             assertEquals(KernelConcept.PRIMORDIAL_MODULE.nid(), axioms.getFirst().moduleNid(), name + ": the Primordial module");
-            assertEquals(KernelConcept.PRIMORDIAL_PATH.nid(), axioms.getFirst().pathNid(), name + ": the Primordial path");
+            assertEquals(KernelConcept.DEVELOPMENT_PATH.nid(), axioms.getFirst().pathNid(), name + ": the release's path");
             assertEquals(PrimitiveData.PRE_INCEPTION_TIME, axioms.getFirst().time(), name + ": the Primordial time");
             Latest<ConceptEntityVersion> concept = stamps.latest(nid(name));
             assertEquals(starterAuthor, concept.get().authorNid(), name + " concept: the starter data author");

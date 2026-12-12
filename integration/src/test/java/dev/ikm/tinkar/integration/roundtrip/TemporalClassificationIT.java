@@ -83,10 +83,10 @@ import static org.junit.jupiter.api.Assertions.fail;
  * the {@value #MAX_TIMES_PROPERTY} system property says otherwise; a store with no more
  * times than that has all of them classified.
  *
- * <p>The view stands on the path the content was written on, the development path for the
- * IKE starter set. A path sees its origins as of the origin's own time, not the view's, so
- * the times are the times of stamps on the content's path, and the view is fixed on that
- * path.
+ * <p>The view stands on the path the content was written on, the Primordial path for the
+ * IKE starter set, which alone is written there. A path sees its origins as of the origin's
+ * own time, not the view's, so the times are the times of stamps on the content's path, and
+ * the view is fixed on that path.
  *
  * <p>Each time is a stage in its own JVM ({@link ForkedJvm}). Nothing is written to the
  * store: the comparison is of the reasoner's results, not of saved semantics, so every
@@ -124,7 +124,7 @@ class TemporalClassificationIT {
         Properties in = new Properties();
         in.setProperty(STORE, new File(WORK, "store").getPath());
         in.setProperty(IMPORT_FILE, TestConstants.PB_STARTER_DATA.getPath());
-        in.setProperty(PATH, KernelConcept.DEVELOPMENT_PATH.publicId().leastUuid().toString());
+        in.setProperty(PATH, KernelConcept.PRIMORDIAL_PATH.publicId().leastUuid().toString());
 
         Properties imported = ForkedJvm.run(ImportAndFindTimes.class, in);
         List<String> allTimes = List.of(imported.getProperty(TIMES).split(","));

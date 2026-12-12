@@ -89,7 +89,9 @@ import static dev.ikm.tinkar.importer.loinc.LoincTerms.*;
  *   <dt>{@code path}</dt><dd>the path concept's UUID (default the development path).</dd>
  *   <dt>{@code starterData}</dt><dd>{@code false} to skip writing the concepts and patterns the
  *   codes are written in terms of. They are written as a layer of their own: by the starter data
- *   author, on the Primordial module and path, at the Primordial (pre-inception) time.</dd>
+ *   author, on the Primordial module, at the Primordial (pre-inception) time, and on the release's
+ *   path. The Primordial path is the starter set's alone: every path originates from it, so what
+ *   is on it is read from every path at every time.</dd>
  *   <dt>{@code owlTransform}</dt><dd>{@code false} to leave axioms as syntax, untransformed.</dd>
  * </dl>
  */
@@ -131,11 +133,12 @@ public final class LoincImporter implements KnowledgeImporter {
             Stamp retired = new InactiveStamp(time, author, module, path);
             LOG.info("Importing LOINC {} ({}) from {}", release.name(), releaseDate, source.path());
 
-            // The starter data is its own layer: its own author, on the Primordial module and path, at the
-            // Primordial (pre-inception) time, so it is told apart from the release and is the same in every release.
+            // The starter data is its own layer: its own author, on the Primordial module, at the Primordial
+            // (pre-inception) time, so it is told apart from the release and is the same in every release. It is
+            // on the release's path, before everything else there: the Primordial path is the starter set's alone.
             EntityProxy.Concept starterAuthor = terms.concept(STARTER_AUTHOR);
             Stamp starterStamp = new ActiveStamp(PrimitiveData.PRE_INCEPTION_TIME,
-                    starterAuthor, KernelConcept.PRIMORDIAL_MODULE, KernelConcept.PRIMORDIAL_PATH);
+                    starterAuthor, KernelConcept.PRIMORDIAL_MODULE, path);
 
             Set<Long> starterAxiomConcepts = new HashSet<>();
             Set<Long> axiomConcepts = new HashSet<>();
@@ -156,7 +159,7 @@ public final class LoincImporter implements KnowledgeImporter {
 
             if (source.option("owlTransform").map(Boolean::parseBoolean).orElse(true)) {
                 // Each layer's axioms are transformed under that layer's own author, module and path.
-                transform(starterAxiomConcepts, starterAuthor, KernelConcept.PRIMORDIAL_MODULE, KernelConcept.PRIMORDIAL_PATH);
+                transform(starterAxiomConcepts, starterAuthor, KernelConcept.PRIMORDIAL_MODULE, path);
                 transform(axiomConcepts, author, module, path);
             }
             return ImportReport.of(name(), release.name(), writer.counts().tally().minus(before), details,
