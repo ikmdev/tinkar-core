@@ -60,48 +60,68 @@ public interface ClassConceptBinding {
     }
 
     /**
-     * Retrieves an immutable list of {@link PublicId} objects representing the logical parents of the implementing class.
-     * The method collects parent identifiers through annotations declared on the class, specifically {@link ParentProxies}
-     * and {@link ParentConcepts}. These annotations provide hierarchical information about the entity or concept the
-     * class represents.
+     * Retrieves an immutable list of {@link PublicId} objects representing the logical parents of the implementing class,
+     * or of the annotated enum constant when the instance is an {@code Enum}. The method collects parent identifiers
+     * through the {@link ParentProxy} and {@link ParentConcept} annotations. Both are {@link java.lang.annotation.Repeatable},
+     * and resolution uses {@code getAnnotationsByType}, so a single occurrence, repeated occurrences, and the explicit
+     * container annotations ({@link ParentProxies}, {@link ParentConcepts}) are all recognized. When no parent
+     * annotations are present, an empty list is returned.
      *
-     * For {@link ParentProxies}, the method processes each {@link ParentProxy} annotation to extract UUIDs using the
-     * associated {@link PublicIdAnnotation}, and creates a {@link PublicId} for each logical parent.
+     * For each {@link ParentProxy}, the method extracts UUIDs from the associated {@link PublicIdAnnotation} and
+     * creates a {@link PublicId} for that logical parent.
      *
-     * Similarly, for {@link ParentConcepts}, information about the annotated parent {@link ClassConceptBinding} is gathered.
-     * If the parent class is annotated with {@link PublicIdAnnotation}, the corresponding {@link PublicId} is constructed
-     * from the UUIDs provided in the annotation.
+     * For each {@link ParentConcept}, the {@link PublicId} of the referenced parent class is resolved via
+     * {@link #publicId(Class)}: from the parent's {@link PublicIdAnnotation} when present, otherwise derived from
+     * {@link #uuidNameSpace} and the parent's class name.
      *
      * @return an {@link ImmutableList} of {@link PublicId} objects representing the logical parents
      */
     default ImmutableList<PublicId> parents() {
         if (this instanceof Enum enumField) {
-            return parents(getAnnotation(enumField, ParentProxies.class),
-                    getAnnotation(enumField, ParentConcepts.class));
+            return parents(getAnnotationsByType(enumField, ParentProxy.class),
+                    getAnnotationsByType(enumField, ParentConcept.class));
         }
-        return parents(this.getClass().getAnnotation(ParentProxies.class),
-                this.getClass().getAnnotation(ParentConcepts.class));
+        return parents(this.getClass().getAnnotationsByType(ParentProxy.class),
+                this.getClass().getAnnotationsByType(ParentConcept.class));
     }
    /**
     * Retrieves an immutable list of {@link PublicId} objects representing the logical parents
-    * specified by the provided {@link ParentProxies} and {@link ParentConcepts}.
-    *
-    * The method processes the following:
-    * - {@link ParentProxies}: Extracts UUIDs from each {@link ParentProxy} using its
-    * associated {@link PublicIdAnnotation}, and constructs a {@link PublicId} for each logical parent.
-    * - {@link ParentConcepts}: Gathers parent class information annotated with {@link PublicIdAnnotation},
-    * extracts associated UUIDs, and constructs a {@link PublicId} for each logical parent class.
+    * specified by the provided {@link ParentProxies} and {@link ParentConcepts} container annotations.
+    * Either annotation (or both) may be {@code null} — as returned by {@code getAnnotation} when the
+    * annotation is absent — and contributes no parents in that case, so an element with neither
+    * annotation yields an empty list.
     *
     * @param parentProxies the {@link ParentProxies} annotation containing the proxies to logical parents,
-    *                      each represented by a {@link ParentProxy}.
-    * @param parentConcepts the {@link ParentConcepts} annotation containing the parent class information
-    *                       annotated with {@link PublicIdAnnotation}.
+    *                      each represented by a {@link ParentProxy}; may be {@code null}.
+    * @param parentConcepts the {@link ParentConcepts} annotation containing the parent class information;
+    *                       may be {@code null}.
     * @return an {@link ImmutableList} of {@link PublicId} objects representing the logical parents.
     */
    static ImmutableList<PublicId> parents(ParentProxies parentProxies, ParentConcepts parentConcepts) {
+        return parents(parentProxies == null ? new ParentProxy[0] : parentProxies.value(),
+                parentConcepts == null ? new ParentConcept[0] : parentConcepts.value());
+    }
+
+   /**
+    * Retrieves an immutable list of {@link PublicId} objects representing the logical parents
+    * specified by the provided {@link ParentProxy} and {@link ParentConcept} annotations.
+    *
+    * The method processes the following:
+    * - {@link ParentProxy}: Extracts UUIDs from the associated {@link PublicIdAnnotation},
+    * and constructs a {@link PublicId} for each logical parent.
+    * - {@link ParentConcept}: Resolves the {@link PublicId} of each referenced parent class via
+    * {@link #publicId(Class)} — from the parent's {@link PublicIdAnnotation} when present, otherwise
+    * derived from {@link #uuidNameSpace} and the parent's class name.
+    *
+    * @param parentProxies the {@link ParentProxy} annotations identifying logical parents by {@link PublicIdAnnotation}.
+    * @param parentConcepts the {@link ParentConcept} annotations identifying logical parents by their
+    *                       {@link ClassConceptBinding} class.
+    * @return an {@link ImmutableList} of {@link PublicId} objects representing the logical parents.
+    */
+   static ImmutableList<PublicId> parents(ParentProxy[] parentProxies, ParentConcept[] parentConcepts) {
         MutableList<PublicId> parents = Lists.mutable.empty();
 
-         for (ParentProxy parentProxy: parentProxies.value()) {
+        for (ParentProxy parentProxy: parentProxies) {
             MutableList<UUID> parentUuids = Lists.mutable.empty();
             PublicIdAnnotation publicUuidAnnotation = parentProxy.parentPublicId();
             for (UuidAnnotation uuidAnnotation : publicUuidAnnotation.value()) {
@@ -109,15 +129,8 @@ public interface ClassConceptBinding {
             }
             parents.add(PublicIds.of(parentUuids));
         }
-        for (ParentConcept parentConcept: parentConcepts.value()) {
-            MutableList<UUID> parentUuids = Lists.mutable.empty();
-            Class<? extends ClassConceptBinding> parentClass = parentConcept.value();
-            PublicIdAnnotation publicUuidAnnotation = parentClass.getAnnotation(PublicIdAnnotation.class);
-            if (publicUuidAnnotation != null) {
-                for (UuidAnnotation uuidAnnotation : publicUuidAnnotation.value()) {
-                    parentUuids.add(UUID.fromString(uuidAnnotation.value()));
-                }
-            }
+        for (ParentConcept parentConcept: parentConcepts) {
+            parents.add(publicId(parentConcept.value()));
         }
         return parents.toImmutable();
     }
@@ -268,6 +281,24 @@ public interface ClassConceptBinding {
     static <T extends Annotation> T getAnnotation(Enum<?> conceptEnum, Class<T> annotationClass) {
         try {
             return conceptEnum.getClass().getField(conceptEnum.name()).getAnnotation(annotationClass);
+        } catch (NoSuchFieldException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * Retrieves the specified annotations from a given Enum constant, resolving repeatable annotations
+     * whether they are directly present or wrapped in their container annotation.
+     *
+     * @param <T>            the type of the annotation to retrieve
+     * @param conceptEnum    the Enum constant from which the annotations are to be retrieved
+     * @param annotationClass the class object of the annotation to retrieve
+     * @return an array of the annotations of the specified type, empty if none are present
+     * @throws RuntimeException if the Enum constant does not have a corresponding field or a reflection error occurs
+     */
+    static <T extends Annotation> T[] getAnnotationsByType(Enum<?> conceptEnum, Class<T> annotationClass) {
+        try {
+            return conceptEnum.getClass().getField(conceptEnum.name()).getAnnotationsByType(annotationClass);
         } catch (NoSuchFieldException e) {
             throw new RuntimeException(e);
         }
