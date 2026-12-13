@@ -12,7 +12,7 @@ import java.util.UUID;
 public enum KernelPattern implements PatternEnumerationFacade<KernelPattern> {
 
     /**
-     * IKE base model component pattern
+     * Marks a component as part of the IKE base model. It has no fields: that the semantic is there is the membership.
      */
     TINKAR_BASE_MODEL_COMPONENT_PATTERN("IKE base model component pattern", "6070f6f5-893d-5144-adce-7d305c391cf9"),
 
@@ -42,32 +42,32 @@ public enum KernelPattern implements PatternEnumerationFacade<KernelPattern> {
     STATED_NAVIGATION_PATTERN("Stated Navigation Pattern", "d02957d6-132d-5b3c-adba-505f5778d998"),
 
     /**
-     * EL++ Stated Axioms Pattern
+     * A concept's definition as its author stated it: one field, a tree of EL++ axioms.
      */
     EL_PLUS_PLUS_STATED_AXIOMS_PATTERN("EL++ Stated Axioms Pattern", "e813eb92-7d07-5035-8d43-e81249f5b36e"),
 
     /**
-     * Version control path pattern
+     * Marks a path concept as a path of version control. It has no fields: that the semantic is there is the membership.
      */
     PATHS_PATTERN("Version control path pattern", "add1db57-72fe-53c8-a528-1614bda20ec6"),
 
     /**
-     * Comment pattern
+     * A comment on a component: one field of text, recorded to clarify the component for those who edit it.
      */
     COMMENT_PATTERN("Comment pattern", "3734fb0a-4c14-5831-9a61-4743af609e7a"),
 
     /**
-     * EL++ Inferred Axioms Pattern
+     * A concept's definition as the reasoner inferred it from what was stated: one field, a tree of EL++ axioms. It is written by the reasoner, never by hand.
      */
     EL_PLUS_PLUS_INFERRED_AXIOMS_PATTERN("EL++ Inferred Axioms Pattern", "9f011812-15c9-5b1b-85f8-bb262bc1b2a2"),
 
     /**
-     * SOLOR concept assemblage (SOLOR)
+     * Marks a concept as one of those a logic coordinate reasons over. It has no fields: that the semantic is there is the membership. Komet's default logic coordinate names this pattern. Solor Concepts Pattern has the same meaning.
      */
     SOLOR_CONCEPT_ASSEMBLAGE("SOLOR concept assemblage (SOLOR)", "d39b3ecd-9a80-5009-a8ac-0b947f95ca7c"),
 
     /**
-     * OWL Axiom Syntax Pattern
+     * A component's axioms written out as text in OWL syntax: one field of text.
      */
     OWL_AXIOM_SYNTAX_PATTERN("OWL Axiom Syntax Pattern", "c0ca180b-aae2-5fa1-9ab7-4a24f2dfe16b"),
 
@@ -77,7 +77,7 @@ public enum KernelPattern implements PatternEnumerationFacade<KernelPattern> {
     US_DIALECT_PATTERN("US Dialect Pattern", "08f9112c-c041-56d3-b89b-63258f070074"),
 
     /**
-     * Komet base model component pattern
+     * Marks a component as part of the Komet base model. It has no fields: that the semantic is there is the membership.
      */
     KOMET_BASE_MODEL_COMPONENT_PATTERN("Komet base model component pattern", "bbbbf1fe-00f0-55e0-a19c-6300dbaab9b2"),
 

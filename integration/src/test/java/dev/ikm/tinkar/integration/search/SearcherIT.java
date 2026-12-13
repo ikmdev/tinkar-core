@@ -114,10 +114,11 @@ public class SearcherIT {
         //When I search "Component" for only the descendants of Role
         var searchResults = stampCoordinate.stampCalculator().searchDescendants(KernelConcept.ROLE.publicId(), "Interval", 100);
 
-        //Then there should only be 4 LatestVersionSearchResults, a grouping of FQN, SYN for the following concepts:
+        //Then there should only be 5 LatestVersionSearchResults, a grouping of FQN, SYN for the following concepts,
+        //and the definition of the second, which names an interval role (IKE-Network/ike-issues#1468):
         // 1) Interval role
         // 2) Interval Role Type
-        assertEquals(4, searchResults.size(), "Exactly 4 search results should be returned");
+        assertEquals(5, searchResults.size(), "Exactly 5 search results should be returned");
     }
 
     @Test
@@ -137,10 +138,11 @@ public class SearcherIT {
         //When I search "Component" for only the descendants of Role
         var searchResults = stampCoordinate.stampCalculator().searchDescendants(navigationCalculator, KernelConcept.ROLE.publicId(), "Interval", 100);
 
-        //Then there should only be 4 LatestVersionSearchResults, a grouping of FQN, SYN for the following concepts:
+        //Then there should only be 5 LatestVersionSearchResults, a grouping of FQN, SYN for the following concepts,
+        //and the definition of the second, which names an interval role (IKE-Network/ike-issues#1468):
         // 1) Interval role
         // 2) Interval Role Type
-        assertEquals(4, searchResults.size(), "Exactly 4 search results should be returned");
+        assertEquals(5, searchResults.size(), "Exactly 5 search results should be returned");
     }
 
     @Test

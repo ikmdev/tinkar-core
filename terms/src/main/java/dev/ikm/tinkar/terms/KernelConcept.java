@@ -322,7 +322,7 @@ public enum KernelConcept implements ConceptEnumerationFacade<KernelConcept> {
     DEVELOPMENT_PATH("Development path", "1f200ca6-960e-11e5-8994-feff819cdc9f"),
 
     /**
-     * Primordial path
+     * The first path, which has no origin of its own. The starter set's own versions are on it, so that a view on a path that begins from it reads them at any time.
      */
     PRIMORDIAL_PATH("Primordial path", "e95b6718-f824-5540-817b-8e79544eb97a"),
 
@@ -457,7 +457,7 @@ public enum KernelConcept implements ConceptEnumerationFacade<KernelConcept> {
     TEXT_FOR_DESCRIPTION("Text for description", "8bdcbe5d-e92e-5c10-845e-b585e6061672"),
 
     /**
-     * Primordial module
+     * The first module: the module of a version that was made before any module was chosen for it. Komet reads a change in this module as newly made.
      */
     PRIMORDIAL_MODULE("Primordial module", "c2012321-3903-532e-8a5f-b13e4ca46e86"),
 
@@ -492,42 +492,42 @@ public enum KernelConcept implements ConceptEnumerationFacade<KernelConcept> {
     RELATIONSHIP_ORIGIN("Relationship origin", "ad22d43b-3ee7-550b-9660-a6e68af347c2"),
 
     /**
-     * Interval role
+     * An axiom that restricts a concept by a range of values. It has a role type, a lower and an upper bound, a mark on each bound that says whether the bound is open, and a unit of measure.
      */
     INTERVAL_ROLE("Interval role", "ed9d3506-65ad-48ea-bd01-95474fecdbc4"),
 
     /**
-     * Upper Bound Open
+     * The key under which an interval role records whether its upper bound is open: true when the bound itself is outside the interval, false when it is within.
      */
     UPPER_BOUND_OPEN("Upper Bound Open", "c20b3b1e-112f-4cb2-b901-4046db844629"),
 
     /**
-     * Interval Role Type
+     * The key under which an interval role records its role type: the concept that says what the interval is a range of.
      */
     INTERVAL_ROLE_TYPE("Interval Role Type", "6fa58611-af37-402e-a0c2-6ee1d6068651"),
 
     /**
-     * Unit of Measure
+     * The key under which an interval role records its unit: the concept for the unit in which both bounds are given.
      */
     UNIT_OF_MEASURE("Unit of Measure", "40afdda5-89d6-4b80-8181-1ddd6eb92dc8"),
 
     /**
-     * Lower Bound Open
+     * The key under which an interval role records whether its lower bound is open: true when the bound itself is outside the interval, false when it is within.
      */
     LOWER_BOUND_OPEN("Lower Bound Open", "a0096ba1-0718-4c03-ad8f-8143c44091e7"),
 
     /**
-     * Interval property set
+     * A set in a definition, directly beneath the definition root, that gathers what the definition says of an interval property, as Property set does for an object property and Data property set for a data property.
      */
     INTERVAL_PROPERTY_SET("Interval property set", "9afc988a-3724-4754-8b74-651426472b19"),
 
     /**
-     * Interval Lower Bound
+     * The key under which an interval role records its lower bound, a decimal number.
      */
     INTERVAL_LOWER_BOUND("Interval Lower Bound", "52b3e38a-fccb-4779-aa61-4e87abd56419"),
 
     /**
-     * Interval Upper Bound
+     * The key under which an interval role records its upper bound, a decimal number.
      */
     INTERVAL_UPPER_BOUND("Interval Upper Bound", "6565f774-ff6c-4882-832f-31ddc462adf7"),
 
