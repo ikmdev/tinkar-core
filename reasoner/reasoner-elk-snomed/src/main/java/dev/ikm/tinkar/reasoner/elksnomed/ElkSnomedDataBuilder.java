@@ -77,6 +77,10 @@ public class ElkSnomedDataBuilder {
 
 	private TrackingCallable<?> progressUpdater = null;
 	private final AtomicInteger emptyDefinitionCount = new AtomicInteger();
+	/** Sufficient sets with nothing in them, filtered out as the definitions were read. */
+	private final AtomicInteger emptySufficientSetCount = new AtomicInteger();
+	/** Concepts the filter left with no definition, and so out of the reasoner concept set. */
+	private final AtomicInteger leftOutConceptCount = new AtomicInteger();
 
 	public ElkSnomedDataBuilder(ViewCalculator viewCalculator, PatternFacade statedAxiomPattern, ElkSnomedData data) {
 		super();
@@ -152,7 +156,7 @@ public class ElkSnomedDataBuilder {
 		LOG.info("Reasoner concept set size: {}, concepts loaded: {}",
 				data.getReasonerConceptSet().size(), data.getConcepts().size());
 		for (Concept con : data.getConcepts()) {
-			if (con.getDefinitions().isEmpty())
+			if (con.getDefinitions().isEmpty() && !data.isLeftOutOfReasonerConceptSet(con.getId()))
 				LOG.warn("No definitions: " + con.getId() + " " + PrimitiveData.text(con.getId()));
 		}
 		updateProgress(totalCount, totalCount);
@@ -160,6 +164,11 @@ public class ElkSnomedDataBuilder {
 			progressUpdater.updateMessage(String.format("Total processed: %,d Active concepts: %,d ", processedCount.get(), data.getActiveConceptCount()));
 
 		LOG.info("Total processed: " + totalCount);
+		if (emptySufficientSetCount.get() > 10)
+			LOG.warn("Empty sufficient sets filtered out: {}", emptySufficientSetCount.get());
+		if (leftOutConceptCount.get() > 10)
+			LOG.warn("Concepts left with no definition, and out of the reasoner concept set: {}",
+					leftOutConceptCount.get());
 		LOG.info("Active concepts: " + data.getActiveConceptCount());
 		LOG.info("Inactive concepts: " + data.getInactiveConceptCount());
 		if (ex_cnt.get() != 0) {
@@ -180,9 +189,11 @@ public class ElkSnomedDataBuilder {
 		MutableLongSet tried = LongSets.mutable.empty();
 		int found = 0;
 		while (true) {
+			// A concept the filter left out was read, and stated nothing: it is not a retired one.
 			long[] undefined = data.getConcepts().stream()
 					.filter(con -> con.getDefinitions().isEmpty() && con.getGciDefinitions().isEmpty())
-					.mapToLong(Concept::getId).filter(nid -> !tried.contains(nid)).toArray();
+					.mapToLong(Concept::getId)
+					.filter(nid -> !tried.contains(nid) && !data.isLeftOutOfReasonerConceptSet(nid)).toArray();
 			if (undefined.length == 0)
 				break;
 			for (long conceptNid : undefined) {
@@ -293,6 +304,11 @@ public class ElkSnomedDataBuilder {
 			}
 		}
 		SnomedEntity entity = processDefinition(update);
+		if (entity == null && data.isLeftOutOfReasonerConceptSet(nid)) {
+			throw new UnsupportedReasonerProcessIncremental(
+					"Update leaves the concept with no definition, out of the reasoner concept set: "
+							+ DiagnosticText.component(nid));
+		}
 		if (entity == null) {
 			LOG.error("\n" + PrimitiveData.text(nid) + "\n" + update);
 			throw new UnsupportedReasonerProcessIncremental("processDefinition failed: " + DiagnosticText.component(nid));
@@ -361,10 +377,18 @@ public class ElkSnomedDataBuilder {
 						conceptNid, PrimitiveData.text(conceptNid), semanticEntityVersion.chronology().nid());
 			}
 		}
+		boolean filtered = false;
 		for (EntityVertex child : definition.successors(root)) {
 			SnomedEntity result = null;
 			switch (getMeaning(child)) {
 			case SUFFICIENT_SET -> {
+				if (statesNothing(child, definition)) {
+					// An author who adds a sufficient set and never fills it in leaves it empty.
+					// Read as it stands, it would make the concept equivalent to everything.
+					warnEmptySufficientSet(conceptNid, semanticEntityVersion);
+					filtered = true;
+					continue;
+				}
 				Concept concept = data.getOrCreateConcept(conceptNid);
 				Definition def = new Definition();
 				def.setDefinitionType(DefinitionType.EquivalentConcept);
@@ -409,7 +433,44 @@ public class ElkSnomedDataBuilder {
 			if (ret != result)
 				throw new IllegalStateException("Expect " + ret.getClass() + " was " + result.getClass());
 		}
+		if (ret == null && filtered) {
+			leaveOut(conceptNid, semanticEntityVersion);
+		} else if (ret != null) {
+			data.keepInReasonerConceptSet(conceptNid);
+		}
 		return ret;
+	}
+
+	/** Whether a set has nothing in it: no element, or only a conjunction of nothing. */
+	private boolean statesNothing(EntityVertex set, DiTreeEntity definition) {
+		for (EntityVertex element : definition.successors(set)) {
+			if (getMeaning(element) != LogicalAxiomSemantic.AND || !definition.successors(element).isEmpty())
+				return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Leaves a concept the filter left with no definition out of the reasoner concept set, with a
+	 * warning (KEC, 2026-12-13). It is not made a concept of the reasoner here; a definition that
+	 * names it still has it, as a concept with no definition of its own, but it is not classified.
+	 */
+	private void leaveOut(long conceptNid, SemanticEntityVersion semanticEntityVersion) {
+		data.leaveOutOfReasonerConceptSet(conceptNid);
+		if (leftOutConceptCount.incrementAndGet() <= 10) {
+			LOG.warn("Concept left with no definition by the filter, and out of the reasoner concept set: nid={} ({}),"
+					+ " semantic nid={}, as of {}", conceptNid, PrimitiveData.text(conceptNid),
+					semanticEntityVersion.chronology().nid(), Instant.ofEpochMilli(semanticEntityVersion.stamp().time()));
+		}
+	}
+
+	private void warnEmptySufficientSet(long conceptNid, SemanticEntityVersion semanticEntityVersion) {
+		int count = emptySufficientSetCount.incrementAndGet();
+		if (count <= 10) {
+			LOG.warn("Empty sufficient set filtered out: concept nid={} ({}), semantic nid={}, as of {}", conceptNid,
+					PrimitiveData.text(conceptNid), semanticEntityVersion.chronology().nid(),
+					Instant.ofEpochMilli(semanticEntityVersion.stamp().time()));
+		}
 	}
 
 	private void processDefinition(long conceptNid, Definition def, EntityVertex node, DiTreeEntity definition) {

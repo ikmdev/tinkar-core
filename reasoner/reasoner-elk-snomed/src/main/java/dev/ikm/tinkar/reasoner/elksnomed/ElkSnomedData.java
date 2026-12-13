@@ -76,6 +76,12 @@ public class ElkSnomedData {
 
 	private ImmutableLongList reasonerConceptSet;
 
+	/**
+	 * The concepts the loader left with no definition, because an empty sufficient set was all their
+	 * stated definition had: not part of the reasoner concept set (KEC, 2026-12-13).
+	 */
+	private final Set<Long> leftOutConcepts = ConcurrentHashMap.newKeySet();
+
 	private final Set<ConcreteRoleType> intervalRoleTypes = ConcurrentHashMap.newKeySet();
 
 	public Collection<Concept> getConcepts() {
@@ -154,8 +160,23 @@ public class ElkSnomedData {
 		return intervalRoleTypes.add(roleType);
 	}
 
+	/** Leaves the concept out of the reasoner concept set: its stated definition, as filtered, states nothing. */
+	public void leaveOutOfReasonerConceptSet(long conceptNid) {
+		leftOutConcepts.add(conceptNid);
+	}
+
+	/** Takes the concept back into the reasoner concept set, when a definition of it states something again. */
+	public void keepInReasonerConceptSet(long conceptNid) {
+		leftOutConcepts.remove(conceptNid);
+	}
+
+	public boolean isLeftOutOfReasonerConceptSet(long conceptNid) {
+		return leftOutConcepts.contains(conceptNid);
+	}
+
 	public void initializeReasonerConceptSet() {
-		LongStream conceptNids = nidConceptMap.entrySet().stream().mapToLong(es -> es.getKey()).sorted();
+		LongStream conceptNids = nidConceptMap.entrySet().stream().mapToLong(es -> es.getKey())
+				.filter(nid -> !leftOutConcepts.contains(nid)).sorted();
 		this.reasonerConceptSet = LongLists.immutable.ofAll(conceptNids);
 		// Reset this to handle incremental updates
 		this.activeConceptCount.set(reasonerConceptSet.size());
