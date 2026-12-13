@@ -26,6 +26,8 @@ import dev.ikm.tinkar.entity.EntityHandle;
 import dev.ikm.tinkar.entity.EntityService;
 import dev.ikm.tinkar.entity.SemanticEntity;
 import dev.ikm.tinkar.entity.SemanticEntityVersion;
+import dev.ikm.tinkar.entity.graph.adaptor.axiom.LogicalAxiom;
+import dev.ikm.tinkar.entity.graph.adaptor.axiom.LogicalExpression;
 import dev.ikm.tinkar.fixtures.TestConstants;
 import dev.ikm.tinkar.importer.ImportReport;
 import dev.ikm.tinkar.importer.ImportSource;
@@ -59,8 +61,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The SNOMED CT RF2 importer over the IKE starter set, on a release small enough to read: a root,
  * two children stated by OWL axioms, one of them retired a year later, with descriptions, US
- * dialect acceptability, and a LOINC code as an alternate identifier. Two effective times make it
- * a full release with history. Then RxNorm OWL over it: a class with only a label, and a drug
+ * dialect acceptability, and a LOINC code as an alternate identifier. A third child is retired
+ * with its axiom, as a release retires a concept: its stated definition stays active and becomes
+ * primitive. An attribute retired with its property axioms becomes a primitive concept under its
+ * parent attribute, and one that states no parent goes under Concept model object attribute. Effective times make it a full release with history. Then RxNorm OWL over it: a class with only a label, and a drug
  * that cross-references a SNOMED CT concept and is defined by both.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -70,6 +74,10 @@ class SnomedRf2ImporterIT {
     private static final String ROOT = "138875005";
     private static final String HEART = "80891009";
     private static final String OLD_HEART = "302509004";
+    private static final String OLD_VALVE = "17401000";
+    private static final String OLD_ATTRIBUTE = "363700003";
+    private static final String OLD_PART = "123005000";
+    private static final String OBJECT_ATTRIBUTE = "762705008";
     private static final String CORE = "900000000000207008";
     private static final String FSN = "900000000000003001";
     private static final String SYNONYM = "900000000000013009";
@@ -104,7 +112,7 @@ class SnomedRf2ImporterIT {
         ImportReport report = importRelease();
         assertEquals("SnomedCT_InternationalRF2_PRODUCTION_20250101T120000Z", report.sourceVersion());
         assertTrue(report.written() > 0, report.toString());
-        assertEquals(2L, report.details().get("OWL axioms"), report.toString());
+        assertEquals(12L, report.details().get("OWL axioms"), report.toString());
 
         StampCalculator stamps = Calculators.Stamp.DevelopmentLatest();
         long heart = nid(HEART);
@@ -134,8 +142,105 @@ class SnomedRf2ImporterIT {
                 .findAny().isPresent(), "the OWL axiom becomes an EL++ stated axiom");
     }
 
+    /**
+     * A release retires a concept's axiom with the concept. The stated definition is not retired:
+     * its version at that time is active and primitive, one necessary set of what the retired
+     * axiom stated. An axiom the release retired earlier, because another replaced it, is no part
+     * of it.
+     */
     @Test
     @Order(2)
+    void retiredAxiomLeavesAnActivePrimitiveStatedDefinition() {
+        StampCalculator stamps = Calculators.Stamp.DevelopmentLatest();
+        long valve = nid(OLD_VALVE);
+        Latest<ConceptEntityVersion> concept = stamps.latest(valve);
+        assertTrue(concept.isPresent() && !concept.get().active(), "the concept is retired");
+
+        SemanticEntity<SemanticEntityVersion> definition = statedDefinition(valve);
+        assertEquals(3, definition.versions().size(), "one version for each time the axioms changed");
+        for (SemanticEntityVersion version : definition.versions()) {
+            assertTrue(version.active(), "no version of the stated definition is retired: the one at " + version.stamp().time());
+        }
+
+        LogicalExpression replaced = versionAt(definition, "2024-07-01").fieldAsLogicalExpression(0);
+        assertEquals(1, replaced.nodesOfType(LogicalAxiom.LogicalSet.SufficientSet.class).size(),
+                "while its axiom is active the concept is defined as the axiom states");
+
+        SemanticEntityVersion latest = stamps.latest(definition).get();
+        assertEquals(time("2025-01-01"), latest.stamp().time(), "the latest version is at the time of the retirement");
+        LogicalExpression primitive = latest.fieldAsLogicalExpression(0);
+        assertEquals(0, primitive.nodesOfType(LogicalAxiom.LogicalSet.SufficientSet.class).size(), "no sufficient set");
+        assertEquals(0, primitive.nodesOfType(LogicalAxiom.LogicalSet.InclusionSet.class).size(), "no inclusion set");
+        assertEquals(1, primitive.nodesOfType(LogicalAxiom.LogicalSet.NecessarySet.class).size(), "one necessary set");
+        List<Long> named = primitive.nodesOfType(LogicalAxiom.Atom.ConceptAxiom.class).stream()
+                .map(axiom -> axiom.concept().nid()).toList();
+        assertTrue(named.contains(nid(ROOT)), "the parent the retired axiom stated is kept");
+        assertTrue(named.contains(nid(HEART)), "the role the retired axiom stated is kept");
+        assertFalse(named.contains(nid(OLD_HEART)), "the parent of an axiom replaced earlier is not brought back");
+    }
+
+    /**
+     * A release states an attribute with property axioms and retires them with the attribute. The
+     * retired attribute is a primitive concept under its parent attribute and no longer a role: its
+     * stated definition has one necessary set and no property set, without the transitive marker.
+     */
+    @Test
+    @Order(3)
+    void retiredAttributeIsAPrimitiveConceptUnderItsParentAttribute() {
+        StampCalculator stamps = Calculators.Stamp.DevelopmentLatest();
+        SemanticEntity<SemanticEntityVersion> definition = statedDefinition(nid(OLD_ATTRIBUTE));
+        assertEquals(2, definition.versions().size(), "one version for each time the axioms changed");
+
+        LogicalExpression role = versionAt(definition, "2024-01-01").fieldAsLogicalExpression(0);
+        assertEquals(1, role.nodesOfType(LogicalAxiom.LogicalSet.PropertySet.class).size(),
+                "while its axioms are active the attribute is a role");
+
+        SemanticEntityVersion latest = stamps.latest(definition).get();
+        assertTrue(latest.active(), "the stated definition of a retired attribute is active");
+        assertEquals(time("2025-01-01"), latest.stamp().time(), "the latest version is at the time of the retirement");
+        LogicalExpression primitive = latest.fieldAsLogicalExpression(0);
+        assertEquals(0, primitive.nodesOfType(LogicalAxiom.LogicalSet.PropertySet.class).size(), "no property set");
+        assertEquals(1, primitive.nodesOfType(LogicalAxiom.LogicalSet.NecessarySet.class).size(), "one necessary set");
+        List<Long> named = primitive.nodesOfType(LogicalAxiom.Atom.ConceptAxiom.class).stream()
+                .map(axiom -> axiom.concept().nid()).toList();
+        assertEquals(List.of(nid(FINDING_SITE)), named, "its parent attribute, and not the transitive marker");
+    }
+
+    /**
+     * An attribute stated only as transitive names no parent, as Part of did. Retired, it is a
+     * primitive concept under Concept model object attribute, the root of SNOMED CT's object
+     * attributes, which the importer names for it.
+     */
+    @Test
+    @Order(3)
+    void retiredAttributeThatStatesNoParentGoesUnderTheObjectAttributeRoot() {
+        SemanticEntity<SemanticEntityVersion> definition = statedDefinition(nid(OLD_PART));
+        assertEquals(2, definition.versions().size(), "one version for each time the axiom changed");
+        LogicalExpression role = versionAt(definition, "2024-01-01").fieldAsLogicalExpression(0);
+        assertEquals(1, role.nodesOfType(LogicalAxiom.LogicalSet.PropertySet.class).size(),
+                "while its axiom is active the attribute is a role");
+
+        SemanticEntityVersion latest = Calculators.Stamp.DevelopmentLatest().latest(definition).get();
+        assertTrue(latest.active(), "the stated definition of a retired attribute is active");
+        LogicalExpression primitive = latest.fieldAsLogicalExpression(0);
+        assertEquals(0, primitive.nodesOfType(LogicalAxiom.LogicalSet.PropertySet.class).size(), "no property set");
+        assertEquals(1, primitive.nodesOfType(LogicalAxiom.LogicalSet.NecessarySet.class).size(), "one necessary set");
+        List<Long> named = primitive.nodesOfType(LogicalAxiom.Atom.ConceptAxiom.class).stream()
+                .map(axiom -> axiom.concept().nid()).toList();
+        assertEquals(List.of(nid(OBJECT_ATTRIBUTE)), named, "the root of the object attributes, and not the transitive marker");
+    }
+
+    /** A concept retired while its axiom stays active, as a release can leave it: defined as stated. */
+    @Test
+    @Order(4)
+    void retiredConceptWithAnActiveAxiomIsDefinedAsStated() {
+        SemanticEntity<SemanticEntityVersion> definition = statedDefinition(nid(OLD_HEART));
+        assertEquals(1, definition.versions().size(), "the axiom did not change, so the definition has one version");
+        assertTrue(definition.versions().getFirst().active());
+    }
+
+    @Test
+    @Order(5)
     void konceptsNameParentsNotRoleFillers() {
         long heart = nid(HEART);
         String yaml = dev.ikm.tinkar.entity.builder.KonceptExtractor.extractYaml(null, candidate -> candidate == heart);
@@ -148,16 +253,22 @@ class SnomedRf2ImporterIT {
     }
 
     @Test
-    @Order(3)
+    @Order(6)
     void replayingWritesNothing() {
         ImportReport again = importRelease();
         assertEquals(0, again.written(), again.toString());
         assertEquals(0, again.versioned(), again.toString());
         assertTrue(again.unchanged() > 0, again.toString());
+        assertEquals(3, statedDefinition(nid(OLD_VALVE)).versions().size(),
+                "the stated definition of a retired concept gets no version from a replay");
+        assertEquals(2, statedDefinition(nid(OLD_ATTRIBUTE)).versions().size(),
+                "nor does the stated definition of a retired attribute");
+        assertEquals(2, statedDefinition(nid(OLD_PART)).versions().size(),
+                "nor that of a retired attribute that states no parent");
     }
 
     @Test
-    @Order(4)
+    @Order(7)
     void importsRxnormOverSnomed() throws IOException {
         Path owl = rxnormDir.resolve("Pilot-Defined-RxNorm-with-SNCT-classes-2024-04-10-test.owl");
         Files.writeString(owl, String.join("\n",
@@ -227,7 +338,7 @@ class SnomedRf2ImporterIT {
      * edition's history to the edition: a path holds one version per time.
      */
     @Test
-    @Order(5)
+    @Order(8)
     void importsAnExtensionOverTheEdition(@TempDir Path dir) throws IOException {
         String extensionModule = "11010000107";
         Path extension = dir.resolve("SnomedCT_TestExtension_PRODUCTION_XX1010000_20250301T120000Z");
@@ -289,6 +400,22 @@ class SnomedRf2ImporterIT {
         return stamps.latest(semantics.getFirst()).get();
     }
 
+    private static SemanticEntity<SemanticEntityVersion> statedDefinition(long conceptNid) {
+        List<SemanticEntity<SemanticEntityVersion>> definitions = EntityService.get()
+                .semanticsForComponentOfPattern(conceptNid, KernelPattern.EL_PLUS_PLUS_STATED_AXIOMS_PATTERN.nid()).toList();
+        assertEquals(1, definitions.size(), "a concept has one stated definition");
+        return definitions.getFirst();
+    }
+
+    private static SemanticEntityVersion versionAt(SemanticEntity<SemanticEntityVersion> semantic, String date) {
+        long time = time(date);
+        return semantic.versions().stream().filter(version -> version.stamp().time() == time).findFirst().orElseThrow();
+    }
+
+    private static long time(String date) {
+        return java.time.LocalDate.parse(date).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli();
+    }
+
     private static Path writeRelease(Path root) throws IOException {
         Path terminology = Files.createDirectories(root.resolve("Full/Terminology"));
         Path language = Files.createDirectories(root.resolve("Full/Refset/Language"));
@@ -298,12 +425,24 @@ class SnomedRf2ImporterIT {
                 HEART + "\t20240101\t1\t" + CORE + "\t900000000000074008",
                 FINDING_SITE + "\t20240101\t1\t" + CORE + "\t900000000000074008",
                 OLD_HEART + "\t20240101\t1\t" + CORE + "\t900000000000074008",
-                OLD_HEART + "\t20250101\t0\t" + CORE + "\t900000000000074008");
+                OLD_HEART + "\t20250101\t0\t" + CORE + "\t900000000000074008",
+                OLD_VALVE + "\t20240101\t1\t" + CORE + "\t900000000000074008",
+                OLD_VALVE + "\t20240701\t1\t" + CORE + "\t900000000000073002",
+                OLD_VALVE + "\t20250101\t0\t" + CORE + "\t900000000000073002",
+                OLD_ATTRIBUTE + "\t20240101\t1\t" + CORE + "\t900000000000074008",
+                OLD_ATTRIBUTE + "\t20250101\t0\t" + CORE + "\t900000000000074008",
+                OBJECT_ATTRIBUTE + "\t20240101\t1\t" + CORE + "\t900000000000074008",
+                OLD_PART + "\t20240101\t1\t" + CORE + "\t900000000000074008",
+                OLD_PART + "\t20250101\t0\t" + CORE + "\t900000000000074008");
         write(terminology.resolve("sct2_Description_Full-en_INT_20250101.txt"),
                 "id\teffectiveTime\tactive\tmoduleId\tconceptId\tlanguageCode\ttypeId\tterm\tcaseSignificanceId",
                 "100001011\t20240101\t1\t" + CORE + "\t" + ROOT + "\ten\t" + FSN + "\tSNOMED CT Concept (SNOMED RT+CTV3)\t" + NOT_CASE_SENSITIVE,
                 "100002011\t20240101\t1\t" + CORE + "\t" + HEART + "\ten\t" + FSN + "\tHeart structure (body structure)\t" + NOT_CASE_SENSITIVE,
-                "100003011\t20240101\t1\t" + CORE + "\t" + OLD_HEART + "\ten\t" + SYNONYM + "\tCardiac structure\t" + NOT_CASE_SENSITIVE);
+                "100003011\t20240101\t1\t" + CORE + "\t" + OLD_HEART + "\ten\t" + SYNONYM + "\tCardiac structure\t" + NOT_CASE_SENSITIVE,
+                "100004011\t20240101\t1\t" + CORE + "\t" + OLD_VALVE + "\ten\t" + FSN + "\tOld heart valve structure (body structure)\t" + NOT_CASE_SENSITIVE,
+                "100005011\t20240101\t1\t" + CORE + "\t" + OLD_ATTRIBUTE + "\ten\t" + FSN + "\tOld site (attribute)\t" + NOT_CASE_SENSITIVE,
+                "100006011\t20240101\t1\t" + CORE + "\t" + OBJECT_ATTRIBUTE + "\ten\t" + FSN + "\tConcept model object attribute (attribute)\t" + NOT_CASE_SENSITIVE,
+                "100007011\t20240101\t1\t" + CORE + "\t" + OLD_PART + "\ten\t" + FSN + "\tPart of (attribute)\t" + NOT_CASE_SENSITIVE);
         UUID dialectRow = UUID.fromString("00000000-0000-4000-8000-000000000001");
         write(language.resolve("der2_cRefset_LanguageFull-en_INT_20250101.txt"),
                 "id\teffectiveTime\tactive\tmoduleId\trefsetId\treferencedComponentId\tacceptabilityId",
@@ -318,6 +457,31 @@ class SnomedRf2ImporterIT {
                         + " ObjectSomeValuesFrom(:" + FINDING_SITE + " :" + OLD_HEART + "))))",
                 "00000000-0000-4000-8000-000000000003\t20240101\t1\t" + CORE + "\t733073007\t" + OLD_HEART
                         + "\tSubClassOf(:" + OLD_HEART + " :" + ROOT + ")",
+                // An axiom replaced by another, then that one retired with the concept.
+                "00000000-0000-4000-8000-000000000006\t20240101\t1\t" + CORE + "\t733073007\t" + OLD_VALVE
+                        + "\tSubClassOf(:" + OLD_VALVE + " :" + OLD_HEART + ")",
+                "00000000-0000-4000-8000-000000000006\t20240701\t0\t" + CORE + "\t733073007\t" + OLD_VALVE
+                        + "\tSubClassOf(:" + OLD_VALVE + " :" + OLD_HEART + ")",
+                "00000000-0000-4000-8000-000000000007\t20240701\t1\t" + CORE + "\t733073007\t" + OLD_VALVE
+                        + "\tEquivalentClasses(:" + OLD_VALVE + " ObjectIntersectionOf(:" + ROOT + " ObjectSomeValuesFrom(:609096000"
+                        + " ObjectSomeValuesFrom(:" + FINDING_SITE + " :" + HEART + "))))",
+                "00000000-0000-4000-8000-000000000007\t20250101\t0\t" + CORE + "\t733073007\t" + OLD_VALVE
+                        + "\tEquivalentClasses(:" + OLD_VALVE + " ObjectIntersectionOf(:" + ROOT + " ObjectSomeValuesFrom(:609096000"
+                        + " ObjectSomeValuesFrom(:" + FINDING_SITE + " :" + HEART + "))))",
+                // An attribute, stated by property axioms and retired with them.
+                "00000000-0000-4000-8000-000000000008\t20240101\t1\t" + CORE + "\t733073007\t" + OLD_ATTRIBUTE
+                        + "\tSubObjectPropertyOf(:" + OLD_ATTRIBUTE + " :" + FINDING_SITE + ")",
+                "00000000-0000-4000-8000-000000000008\t20250101\t0\t" + CORE + "\t733073007\t" + OLD_ATTRIBUTE
+                        + "\tSubObjectPropertyOf(:" + OLD_ATTRIBUTE + " :" + FINDING_SITE + ")",
+                "00000000-0000-4000-8000-000000000009\t20240101\t1\t" + CORE + "\t733073007\t" + OLD_ATTRIBUTE
+                        + "\tTransitiveObjectProperty(:" + OLD_ATTRIBUTE + ")",
+                "00000000-0000-4000-8000-000000000009\t20250101\t0\t" + CORE + "\t733073007\t" + OLD_ATTRIBUTE
+                        + "\tTransitiveObjectProperty(:" + OLD_ATTRIBUTE + ")",
+                // An attribute stated only as transitive, retired with that axiom.
+                "00000000-0000-4000-8000-00000000000a\t20240101\t1\t" + CORE + "\t733073007\t" + OLD_PART
+                        + "\tTransitiveObjectProperty(:" + OLD_PART + ")",
+                "00000000-0000-4000-8000-00000000000a\t20250101\t0\t" + CORE + "\t733073007\t" + OLD_PART
+                        + "\tTransitiveObjectProperty(:" + OLD_PART + ")",
                 "00000000-0000-4000-8000-000000000004\t20240101\t1\t" + CORE + "\t762103008\t734147008"
                         + "\tOntology(<http://snomed.info/sct/900000000000207008>)");
         return root;

@@ -25,6 +25,8 @@ import dev.ikm.tinkar.entity.ConceptEntityVersion;
 import dev.ikm.tinkar.entity.EntityService;
 import dev.ikm.tinkar.entity.SemanticEntity;
 import dev.ikm.tinkar.entity.SemanticEntityVersion;
+import dev.ikm.tinkar.entity.graph.adaptor.axiom.LogicalAxiom;
+import dev.ikm.tinkar.entity.graph.adaptor.axiom.LogicalExpression;
 import dev.ikm.tinkar.fixtures.TestConstants;
 import dev.ikm.tinkar.importer.ImportReport;
 import dev.ikm.tinkar.importer.ImportSource;
@@ -126,6 +128,32 @@ class LoincImporterIT {
         assertFalse(deprecated.get().active(), "a deprecated code is inactive");
     }
 
+    /**
+     * A deprecated code keeps an active stated definition, and it is primitive: one necessary set
+     * of the six axes, so the code keeps its place and no other code is inferred to be under it or
+     * equivalent to it. An active code is defined by its axes.
+     */
+    @Test
+    @Order(2)
+    void deprecatedCodeKeepsAnActivePrimitiveStatedDefinition() {
+        StampCalculator stamps = Calculators.Stamp.DevelopmentLatest();
+        List<SemanticEntityVersion> definitions = versions(nid("11111-1"), KernelPattern.EL_PLUS_PLUS_STATED_AXIOMS_PATTERN.nid(), stamps);
+        assertEquals(1, definitions.size(), "a deprecated code has a stated definition");
+        SemanticEntityVersion definition = definitions.getFirst();
+        assertTrue(definition.active(), "the stated definition of a deprecated code is active");
+        assertEquals(1, definition.chronology().versions().size(), "and has the one version");
+        LogicalExpression primitive = definition.fieldAsLogicalExpression(0);
+        assertEquals(0, primitive.nodesOfType(LogicalAxiom.LogicalSet.SufficientSet.class).size(), "no sufficient set");
+        assertEquals(1, primitive.nodesOfType(LogicalAxiom.LogicalSet.NecessarySet.class).size(), "one necessary set");
+        List<Long> named = primitive.nodesOfType(LogicalAxiom.Atom.ConceptAxiom.class).stream()
+                .map(axiom -> axiom.concept().nid()).toList();
+        assertTrue(named.contains(nid("LP1000-1")), "the component the code names is kept: " + named);
+
+        LogicalExpression active = versions(nid("718-7"), KernelPattern.EL_PLUS_PLUS_STATED_AXIOMS_PATTERN.nid(), stamps)
+                .getFirst().fieldAsLogicalExpression(0);
+        assertEquals(1, active.nodesOfType(LogicalAxiom.LogicalSet.SufficientSet.class).size(), "an active code is defined");
+    }
+
     @Test
     @Order(3)
     void componentsTakeTheirHierarchyParents() {
@@ -182,6 +210,9 @@ class LoincImporterIT {
         assertEquals(0, again.written(), again.toString());
         assertEquals(0, again.versioned(), again.toString());
         assertTrue(again.unchanged() > 0, again.toString());
+        assertEquals(1, versions(nid("11111-1"), KernelPattern.EL_PLUS_PLUS_STATED_AXIOMS_PATTERN.nid(),
+                        Calculators.Stamp.DevelopmentLatest()).getFirst().chronology().versions().size(),
+                "the stated definition of a deprecated code gets no version from a replay");
     }
 
     private ImportReport importRelease() {

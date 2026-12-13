@@ -49,6 +49,17 @@ import java.util.UUID;
 
 import static dev.ikm.tinkar.common.service.PrimitiveData.SCOPED_PATTERN_PUBLICID_FOR_NID;
 
+/**
+ * Writes the stated definition of each concept from its OWL axioms, one version for each time the
+ * axioms changed.
+ * <p>
+ * A concept has one stated definition, and each version supersedes the one before. A source that
+ * retires a concept retires its axioms with it. The stated definition is not retired with them:
+ * at that time it gets one more active version, the primitive form of the axioms the source
+ * retired. The retired concept keeps its place under its parents, and nothing is inferred to be
+ * under it or equivalent to it. A retired attribute is written the same way, as a primitive concept
+ * under the parent attributes its property axioms state, and is no longer a role.
+ */
 public class OwlToLogicAxiomTransformerAndWriter extends TrackingCallable<Void> {
 
     private static final Logger LOG = LoggerFactory.getLogger(OwlToLogicAxiomTransformerAndWriter.class);
@@ -61,6 +72,10 @@ public class OwlToLogicAxiomTransformerAndWriter extends TrackingCallable<Void> 
     private long pathNid = Integer.MAX_VALUE;
     /** Which OWL versions, by their STAMP, this transform writes EL++ versions for. */
     private java.util.function.Predicate<StampEntity<?>> sources = stamp -> true;
+    /** The parent of a retired attribute whose axioms state no parent; empty to write it as stated. */
+    private java.util.OptionalLong retiredAttributeParent = java.util.OptionalLong.empty();
+    /** How many times a source retired a concept's axioms and the stated definition was kept active. */
+    private final java.util.concurrent.atomic.LongAdder keptActive = new java.util.concurrent.atomic.LongAdder();
 
     /**
 	 * @param transaction           - if supplied, this does NOT commit the
@@ -101,6 +116,28 @@ public class OwlToLogicAxiomTransformerAndWriter extends TrackingCallable<Void> 
                                                java.util.function.Predicate<StampEntity<?>> sources) {
         this(transaction, transformationRecords, destinationPatternNid, authorNid, moduleNid, pathNid);
         this.sources = sources;
+    }
+
+    /**
+     * Names the parent of a retired attribute whose axioms state no parent, such as one the source
+     * stated only as transitive. With it such an attribute is a primitive concept under that
+     * parent, as a retired attribute whose axioms state a parent attribute is under that one.
+     * Without it such an attribute is written as stated.
+     *
+     * @param parentNid the parent concept, the source's own root of its object attributes
+     * @return this writer
+     */
+    public OwlToLogicAxiomTransformerAndWriter retiredAttributeParent(long parentNid) {
+        this.retiredAttributeParent = java.util.OptionalLong.of(parentNid);
+        return this;
+    }
+
+    /**
+     * @return how many times, in this batch, a source retired a concept's axioms and the stated
+     * definition was kept active, in its primitive form
+     */
+    public long keptActive() {
+        return keptActive.sum();
     }
 
     @Override
@@ -177,8 +214,16 @@ public class OwlToLogicAxiomTransformerAndWriter extends TrackingCallable<Void> 
                 stampCoordinates.add(stampCoordinate);
 
                 LogicalExpression logicalExpression = generateLogicalExpression(conceptNid, owlEntitiesForConcept, stampCoordinate);
-                if (logicalExpression == null) {
-                    // When the logical expression is null, write a version with the STAMP's original (likely Inactive) status
+                if (logicalExpression == null && stamp.state() == State.INACTIVE) {
+                    // No axiom is active at this time: the source retired them, as it does when it retires
+                    // the concept. The stated definition is not retired with them. It gets an active
+                    // version, the primitive form of the axioms retired at this time.
+                    logicalExpression = primitiveOfAxiomsRetiredAt(conceptNid, owlEntitiesForConcept, stampPos, moduleWithOrigins);
+                    if (logicalExpression != null) {
+                        keptActive.increment();
+                    }
+                } else if (logicalExpression == null) {
+                    // Any other state, such as withdrawn: write a version with the STAMP's own state.
                     stampCoordinate = StampCoordinateRecord.make(StateSet.of(stamp.state()), stampPos)
                             .withModuleNids(LongIds.set.of(moduleWithOrigins))
                             .withModulePriorityNidList(LongIds.list.of(moduleWithOrigins));
@@ -215,13 +260,43 @@ public class OwlToLogicAxiomTransformerAndWriter extends TrackingCallable<Void> 
                 owlExpressionsToProcess.add((String) latestVersion.fieldValues().get(owlSyntaxIdx));
             });
         }
-        if (owlExpressionsToProcess.isEmpty()) {
+        return logicalExpression(ConceptNid, owlExpressionsToProcess, false);
+    }
+
+    /**
+     * The primitive form of the axioms a source retired at one time: one necessary set of what they
+     * stated, for a concept its parents and roles, for an attribute its parent attributes. Only the
+     * axioms retired at that time are read. An axiom the source retired earlier,
+     * because another replaced it, is not part of the definition the concept last had.
+     *
+     * @return the expression, or null when no axiom was retired at that time
+     */
+    private LogicalExpression primitiveOfAxiomsRetiredAt(long conceptNid, List<SemanticEntity> owlEntities,
+                                                         StampPositionRecord position, long[] moduleWithOrigins) {
+        StampCalculator stampCalc = StampCoordinateRecord.make(StateSet.ACTIVE_AND_INACTIVE, position)
+                .withModuleNids(LongIds.set.of(moduleWithOrigins))
+                .withModulePriorityNidList(LongIds.list.of(moduleWithOrigins))
+                .stampCalculator();
+        int owlSyntaxIdx = stampCalc.getIndexForMeaning(KernelPattern.OWL_AXIOM_SYNTAX_PATTERN.nid(), KernelConcept.AXIOM_SYNTAX.nid()).orElse(0);
+        List<String> retiredAxioms = new ArrayList<>();
+        for (SemanticEntity<SemanticEntityVersion> owlEntity : owlEntities) {
+            stampCalc.latest(owlEntity).ifPresent(latestVersion -> {
+                if (!latestVersion.active() && latestVersion.time() == position.time()) {
+                    retiredAxioms.add((String) latestVersion.fieldValues().get(owlSyntaxIdx));
+                }
+            });
+        }
+        return logicalExpression(conceptNid, retiredAxioms, true);
+    }
+
+    private LogicalExpression logicalExpression(long conceptNid, List<String> owlExpressions, boolean primitive) {
+        if (owlExpressions.isEmpty()) {
             return null;
         }
 
         LogicalExpression logicalExpression = null;
         OwlElExpressionToLogicalExpression transformer = new OwlElExpressionToLogicalExpression(
-                owlExpressionsToProcess, ConceptNid);
+                owlExpressions, conceptNid, primitive, retiredAttributeParent);
         try {
             logicalExpression = transformer.build();
         } catch (Exception ex) {

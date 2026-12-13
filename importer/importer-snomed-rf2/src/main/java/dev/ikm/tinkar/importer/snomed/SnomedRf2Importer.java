@@ -85,6 +85,8 @@ public final class SnomedRf2Importer implements KnowledgeImporter {
     static final String SNOMED_ROOT = "138875005";
     /** The module the author concept is written in. */
     static final String CORE_MODULE = "900000000000207008";
+    /** Concept model object attribute, the root of SNOMED CT's object attributes. */
+    static final String CONCEPT_MODEL_OBJECT_ATTRIBUTE = "762705008";
 
     // Column positions shared by RF2 component and reference set files.
     private static final int ID = 0;
@@ -250,7 +252,11 @@ public final class SnomedRf2Importer implements KnowledgeImporter {
             new Rf2OwlToLogicAxiomTransformer(new Transaction("SNOMED CT OWL to logic"),
                     KernelPattern.OWL_AXIOM_SYNTAX_PATTERN, KernelPattern.EL_PLUS_PLUS_STATED_AXIOMS_PATTERN,
                     authorNid, PrimitiveData.nid(ids.publicId(CORE_MODULE)), stamps.path().nid(),
-                    axiomConcepts::contains, owlStamp -> owlStamp.authorNid() == authorNid).call();
+                    axiomConcepts::contains, owlStamp -> owlStamp.authorNid() == authorNid)
+                    // A retired attribute stated only as transitive, as Part of was, names no parent:
+                    // it goes under the root of SNOMED CT's object attributes.
+                    .retiredAttributeParent(PrimitiveData.nid(ids.publicId(CONCEPT_MODEL_OBJECT_ATTRIBUTE)))
+                    .call();
         } catch (Exception e) {
             throw new ImportException("Transforming SNOMED CT OWL axioms failed", e);
         }

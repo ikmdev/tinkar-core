@@ -102,6 +102,20 @@ public class Rf2OwlToLogicAxiomTransformer extends TrackingCallable<Void> {
     }
 
     private java.util.function.LongPredicate concepts = nid -> true;
+    private java.util.OptionalLong retiredAttributeParent = java.util.OptionalLong.empty();
+
+    /**
+     * Names the parent of a retired attribute whose axioms state no parent, such as one the source
+     * stated only as transitive: the source's own root of its object attributes. Without it such
+     * an attribute's stated definition is written as stated.
+     *
+     * @param parentNid the parent concept
+     * @return this transformer
+     */
+    public Rf2OwlToLogicAxiomTransformer retiredAttributeParent(long parentNid) {
+        this.retiredAttributeParent = java.util.OptionalLong.of(parentNid);
+        return this;
+    }
     private java.util.function.Predicate<StampEntity<?>> sources = stamp -> true;
 
     @Override
@@ -119,6 +133,7 @@ public class Rf2OwlToLogicAxiomTransformer extends TrackingCallable<Void> {
         EntityService.get().beginLoadPhase();
         try {
             List<Callable<Void>> tasks = new ArrayList<>();
+            List<OwlToLogicAxiomTransformerAndWriter> writers = new ArrayList<>();
 
             EntityService.get().forEachConceptEntity(concept -> {
                 long conceptNid = concept.nid();
@@ -138,7 +153,9 @@ public class Rf2OwlToLogicAxiomTransformer extends TrackingCallable<Void> {
                     List<TransformationGroup> listForTask = List.copyOf(statedTransformList);
                     OwlToLogicAxiomTransformerAndWriter transformer = new OwlToLogicAxiomTransformerAndWriter(
                             transaction, listForTask, logicalAxiomPattern.nid(), authorNid, moduleNid, pathNid, sources);
+                    retiredAttributeParent.ifPresent(transformer::retiredAttributeParent);
                     tasks.add(transformer);
+                    writers.add(transformer);
                     statedTransformList.clear();
                 }
             });
@@ -147,12 +164,16 @@ public class Rf2OwlToLogicAxiomTransformer extends TrackingCallable<Void> {
             if (!statedTransformList.isEmpty()) {
                 OwlToLogicAxiomTransformerAndWriter remainingStatedtransformer = new OwlToLogicAxiomTransformerAndWriter(
                         transaction, statedTransformList, logicalAxiomPattern.nid(), authorNid, moduleNid, pathNid, sources);
+                retiredAttributeParent.ifPresent(remainingStatedtransformer::retiredAttributeParent);
                 tasks.add(remainingStatedtransformer);
+                writers.add(remainingStatedtransformer);
             }
 
             LOG.info("Started processing {} batches", tasks.size());
 
             TinkExecutor.threadPool().invokeAll(tasks);
+            LOG.info("Stated definitions kept active, in their primitive form, where the source retired the axioms: {}",
+                    writers.stream().mapToLong(OwlToLogicAxiomTransformerAndWriter::keptActive).sum());
 
             completedUnitOfWork();
 

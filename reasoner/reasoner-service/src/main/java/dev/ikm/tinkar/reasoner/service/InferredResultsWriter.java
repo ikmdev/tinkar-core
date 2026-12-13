@@ -65,10 +65,27 @@ import static dev.ikm.tinkar.common.service.PrimitiveData.calculateOptimalChunkS
  * <p>A result is written only where the view reads none, or a retired one, or a different one. A
  * concept the view reads a result for and the reasoner does not have loses it: a concept with no
  * stated form has no inferred form.
+ *
+ * <p>When the view already reads a form at the very path and time of a result, and it differs, the
+ * result is not written there: a second version at one position cannot be ordered. The form there
+ * is left, and the result is reported as an {@link InferredFormAtMoment}, with how it differs. With
+ * the fix-up option, the system property {@value #FIX_UP_PROPERTY} set to {@code true}, the result
+ * is also written a minute after, unless a stated definition changes within that minute.
  */
 public class InferredResultsWriter {
 
 	private static final Logger LOG = LoggerFactory.getLogger(InferredResultsWriter.class);
+
+	/** The system property that, set to {@code true}, writes a result left at a moment a minute after. */
+	public static final String FIX_UP_PROPERTY = "ike.knowledge.reasonerFixUp";
+
+	/** The logger each result left at a moment is reported to, at INFO. */
+	public static final String FORMS_AT_MOMENT_LOGGER = "dev.ikm.tinkar.reasoner.formsAtMoment";
+
+	private static final Logger FORMS_LOG = LoggerFactory.getLogger(FORMS_AT_MOMENT_LOGGER);
+
+	/** How long after the moment the fix-up writes a result: a minute. */
+	static final long FIX_UP_DELAY = 60_000;
 
 	// Define scoped values for context propagation
 	private static final ScopedValue<StampCalculator> STAMP_CALCULATOR = ScopedValue.newInstance();
@@ -103,10 +120,37 @@ public class InferredResultsWriter {
 
 	private final TrackingCallable<?> progressUpdater;
 
+	/** Whether a result left at a moment is also written a minute after. */
+	private final boolean fixUp;
+
+	/** The results left at the moment, because a form was already there. */
+	private final java.util.concurrent.ConcurrentLinkedQueue<InferredFormAtMoment> formsAtMoment =
+			new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+	/** Whether a stated definition changes within the minute after the moment; found when first needed. */
+	private Boolean changeWithinTheMinute;
+
+	/** The stamps a minute after the moment, active and retired; made when first needed. */
+	private long fixUpStampNid;
+	private long fixUpRetireStampNid;
+
 	public InferredResultsWriter(ReasonerService rs, TrackingCallable<?> progressUpdater) {
+		this(rs, progressUpdater, Boolean.getBoolean(FIX_UP_PROPERTY));
+	}
+
+	/**
+	 * A writer of the reasoner's results.
+	 *
+	 * @param rs              the reasoner, classified
+	 * @param progressUpdater the task that reports progress
+	 * @param fixUp           whether a result left at a moment, because a form was already there,
+	 *                        is also written a minute after
+	 */
+	public InferredResultsWriter(ReasonerService rs, TrackingCallable<?> progressUpdater, boolean fixUp) {
 		super();
 		this.rs = rs;
 		this.progressUpdater = progressUpdater;
+		this.fixUp = fixUp;
 	}
 
 	private ViewCoordinateRecord getViewCoordinateRecord() {
@@ -513,10 +557,154 @@ public class InferredResultsWriter {
 				: getViewCoordinateRecord();
 
 		progressUpdater.updateMessage("Wrote inferred results in " + progressUpdater.durationString());
+		List<InferredFormAtMoment> forms = new ArrayList<>(formsAtMoment);
+		forms.sort(Comparator.comparingLong(InferredFormAtMoment::conceptNid)
+				.thenComparing(InferredFormAtMoment::kind));
+		if (!forms.isEmpty()) {
+			long written = forms.stream()
+					.filter(form -> form.outcome() == InferredFormAtMoment.Outcome.WRITTEN_A_MINUTE_AFTER).count();
+			FORMS_LOG.info("{} results not written at {} on {}, because a form was already there; {} of them written a minute after",
+					forms.size(), java.time.Instant.ofEpochMilli(resultTime), PrimitiveData.text(resultPathNid), written);
+		}
 		return new ClassifierResults(rs.getReasonerConceptSet(),
 				conceptsWithInferredChanges.toImmutable(),
 				conceptsWithNavigationChanges.toImmutable(),
-				equivalentSets, commitCoordinate);
+				equivalentSets, commitCoordinate, Lists.immutable.ofAll(forms));
+	}
+
+	/**
+	 * Whether the version is at the result's own position: on the result's path, at its time. Only
+	 * a result of an earlier moment can be; a result at Latest gets the commit's time.
+	 */
+	private boolean atResultPosition(SemanticEntityVersion version) {
+		return resultTime != Long.MAX_VALUE && version.stamp().pathNid() == resultPathNid
+				&& version.stamp().time() == resultTime;
+	}
+
+	/**
+	 * Reports a result the view already reads a form for at the result's own position, and gives
+	 * the stamp to write it under: none, 0, when it is left; with the fix-up option, the stamp a
+	 * minute after, unless a stated definition changes within that minute.
+	 */
+	private long stampForFormAtMoment(SemanticEntityVersion there, InferredFormAtMoment.Kind kind,
+			String difference, boolean active) {
+		InferredFormAtMoment.Outcome outcome;
+		long stampNid = 0;
+		if (!fixUp) {
+			outcome = InferredFormAtMoment.Outcome.LEFT;
+		} else if (changeWithinTheMinute()) {
+			outcome = InferredFormAtMoment.Outcome.LEFT_CHANGE_WITHIN_THE_MINUTE;
+		} else if (writtenAMinuteAfter(there.nid())) {
+			outcome = InferredFormAtMoment.Outcome.ALREADY_WRITTEN_A_MINUTE_AFTER;
+		} else {
+			outcome = InferredFormAtMoment.Outcome.WRITTEN_A_MINUTE_AFTER;
+			stampNid = fixUpStampNid(active);
+		}
+		formsAtMoment.add(new InferredFormAtMoment(there.referencedComponentNid(), kind,
+				there.stamp().authorNid(), difference, outcome));
+		FORMS_LOG.info("Already a form of the {} of {} at {} on {}, from {}: {}; {}",
+				kind.name().toLowerCase(java.util.Locale.ROOT), PrimitiveData.text(there.referencedComponentNid()),
+				java.time.Instant.ofEpochMilli(resultTime), PrimitiveData.text(resultPathNid),
+				PrimitiveData.text(there.stamp().authorNid()), difference, switch (outcome) {
+					case LEFT -> "left, and the result not written";
+					case WRITTEN_A_MINUTE_AFTER -> "left, and the result written a minute after";
+					case ALREADY_WRITTEN_A_MINUTE_AFTER -> "left, and the result already written a minute after";
+					case LEFT_CHANGE_WITHIN_THE_MINUTE ->
+							"left, and the result not written: a stated definition changes within the minute";
+				});
+		return stampNid;
+	}
+
+	/**
+	 * Whether the semantic already has, a minute after the moment and on the result's path, the
+	 * version a fix-up wrote: a second run at the moment then writes nothing.
+	 */
+	private boolean writtenAMinuteAfter(long semanticNid) {
+		Latest<SemanticEntityVersion> there = getViewCoordinateRecord().stampCoordinate()
+				.withStampPositionTime(resultTime + FIX_UP_DELAY).stampCalculator().latest(semanticNid);
+		return there.isPresent() && there.get().stamp().pathNid() == resultPathNid
+				&& there.get().stamp().time() == resultTime + FIX_UP_DELAY;
+	}
+
+	/** The stamp a minute after the moment, on the result's path, active or retired. */
+	private synchronized long fixUpStampNid(boolean active) {
+		if (active) {
+			if (fixUpStampNid == 0) {
+				fixUpStampNid = updateTransaction.getStamp(State.ACTIVE, resultTime + FIX_UP_DELAY,
+						getViewCoordinateRecord().logicCoordinate().classifierNid(),
+						getViewCoordinateRecord().getDefaultModuleNid(), resultPathNid).nid();
+			}
+			return fixUpStampNid;
+		}
+		if (fixUpRetireStampNid == 0) {
+			fixUpRetireStampNid = updateTransaction.getStamp(State.INACTIVE, resultTime + FIX_UP_DELAY,
+					getViewCoordinateRecord().logicCoordinate().classifierNid(),
+					getViewCoordinateRecord().getDefaultModuleNid(), resultPathNid).nid();
+		}
+		return fixUpRetireStampNid;
+	}
+
+	/**
+	 * Whether any stated definition, on any path, has a version after the moment and no more than
+	 * a minute after it. A result written a minute after would then follow a change it was not
+	 * made for. Found once, when first needed: it reads every stated definition.
+	 */
+	private synchronized boolean changeWithinTheMinute() {
+		if (changeWithinTheMinute == null) {
+			long statedPatternNid = getViewCoordinateRecord().logicCoordinate().statedAxiomsPatternNid();
+			java.util.concurrent.atomic.AtomicBoolean found = new java.util.concurrent.atomic.AtomicBoolean();
+			EntityService.get().forEachSemanticOfPattern(statedPatternNid, semantic -> {
+				if (found.get()) {
+					return;
+				}
+				for (SemanticEntityVersion version : semantic.versions()) {
+					long time = version.stamp().time();
+					if (time > resultTime && time <= resultTime + FIX_UP_DELAY) {
+						found.set(true);
+						return;
+					}
+				}
+			});
+			changeWithinTheMinute = found.get();
+		}
+		return changeWithinTheMinute;
+	}
+
+	/** How the reasoner's set differs from the set already there, in words, or nothing when the same. */
+	private static String setDifference(String name, LongSet reasoner, LongSet there) {
+		MutableLongSet adds = LongSets.mutable.withAll(reasoner);
+		adds.removeAll(there);
+		MutableLongSet removes = LongSets.mutable.withAll(there);
+		removes.removeAll(reasoner);
+		if (adds.isEmpty() && removes.isEmpty()) {
+			return "";
+		}
+		StringBuilder words = new StringBuilder(name).append(':');
+		if (adds.notEmpty()) {
+			words.append(" the reasoner adds ").append(names(adds));
+		}
+		if (removes.notEmpty()) {
+			words.append(adds.notEmpty() ? " and" : "").append(" takes away ").append(names(removes));
+		}
+		return words.toString();
+	}
+
+	private static String names(LongSet nids) {
+		StringBuilder names = new StringBuilder();
+		for (long nid : nids.toSortedArray()) {
+			if (!names.isEmpty()) {
+				names.append(", ");
+			}
+			names.append(PrimitiveData.text(nid));
+		}
+		return names.toString();
+	}
+
+	private static String joined(String first, String second) {
+		if (first.isEmpty()) {
+			return second;
+		}
+		return second.isEmpty() ? first : first + "; " + second;
 	}
 
 	/**
@@ -542,7 +730,15 @@ public class InferredResultsWriter {
 					getViewCoordinateRecord().logicCoordinate().classifierNid(),
 					getViewCoordinateRecord().getDefaultModuleNid(), resultPathNid).nid();
 			for (SemanticEntityVersion stale : staleDefinitions) {
-				processSemantic(view.updateFields(stale.nid(), stale.fieldValues(), retireStampNid));
+				long stampNid = retireStampNid;
+				if (atResultPosition(stale)) {
+					stampNid = stampForFormAtMoment(stale, InferredFormAtMoment.Kind.DEFINITION,
+							"the reasoner has no definition for the concept, and would retire the inferred one", false);
+					if (stampNid == 0) {
+						continue;
+					}
+				}
+				processSemantic(view.updateFields(stale.nid(), stale.fieldValues(), stampNid));
 				conceptsWithInferredChanges.add(stale.referencedComponentNid());
 			}
 		}
@@ -552,7 +748,15 @@ public class InferredResultsWriter {
 						|| !((LongIdSet) fields.get(1)).isEmpty());
 		ImmutableList<Object> noChildrenNoParents = Lists.immutable.of(LongIds.set.empty(), LongIds.set.empty());
 		for (SemanticEntityVersion stale : staleNavigation) {
-			processSemantic(view.updateFields(stale.nid(), noChildrenNoParents, updateStampNid));
+			long stampNid = updateStampNid;
+			if (atResultPosition(stale)) {
+				stampNid = stampForFormAtMoment(stale, InferredFormAtMoment.Kind.NAVIGATION,
+						"the reasoner has no definition for the concept, and would take away its parents and children", true);
+				if (stampNid == 0) {
+					continue;
+				}
+			}
+			processSemantic(view.updateFields(stale.nid(), noChildrenNoParents, stampNid));
 			conceptsWithNavigationChanges.add(stale.referencedComponentNid());
 		}
 
@@ -562,7 +766,15 @@ public class InferredResultsWriter {
 					inferredEquivalencePattern.nid(), fields -> !((LongIdSet) fields.get(0)).isEmpty());
 			ImmutableList<Object> noEquivalents = Lists.immutable.of(LongIds.set.empty());
 			for (SemanticEntityVersion stale : staleEquivalences) {
-				processSemantic(view.updateFields(stale.nid(), noEquivalents, updateStampNid));
+				long stampNid = updateStampNid;
+				if (atResultPosition(stale)) {
+					stampNid = stampForFormAtMoment(stale, InferredFormAtMoment.Kind.EQUIVALENCE,
+							"the reasoner has no definition for the concept, and would take away its equivalent concepts", true);
+					if (stampNid == 0) {
+						continue;
+					}
+				}
+				processSemantic(view.updateFields(stale.nid(), noEquivalents, stampNid));
 			}
 			equivalencesEmptied = staleEquivalences.size();
 		}
@@ -635,8 +847,20 @@ public class InferredResultsWriter {
 					.equals(LongSets.immutable.of(((LongIdSet) latest.get().fieldValues().get(0)).toArray()))) {
 				return;
 			}
+			long stampNid = updateStampNid;
+			if (latest.isPresent() && atResultPosition(latest.get())) {
+				LongSet there = latest.get().active()
+						? LongSets.immutable.of(((LongIdSet) latest.get().fieldValues().get(0)).toArray())
+						: LongSets.immutable.empty();
+				stampNid = stampForFormAtMoment(latest.get(), InferredFormAtMoment.Kind.EQUIVALENCE,
+						joined(latest.get().active() ? "" : "the form there is retired",
+								setDifference("equivalent concepts", LongSets.immutable.of(others), there)), true);
+				if (stampNid == 0) {
+					return;
+				}
+			}
 			processSemantic(rs.getViewCalculator().updateFields(semanticEntity.nid(),
-					Lists.immutable.of(LongIds.set.of(others)), updateStampNid));
+					Lists.immutable.of(LongIds.set.of(others)), stampNid));
 			changedConcepts.add(concept.nid());
 		} else if (others.length > 0) {
 			UUID equivalenceUuid = UuidT5Generator.singleSemanticUuid(inferredEquivalencePattern, concept.publicId());
@@ -680,9 +904,18 @@ public class InferredResultsWriter {
 			same = DiTreeIsomorphism.isomorphic((DiTreeEntity) nnf.sourceGraph(), latestInferredTree);
 		}
 		if (!same) {
-		    ImmutableList<Object> fields = Lists.immutable.of(nnf.sourceGraph());
-			    processSemantic(rs.getViewCalculator().updateFields(semanticEntity.nid(), fields, updateStampNid));
-			    changedConcepts.add(semanticEntity.referencedComponentNid());
+			long stampNid = updateStampNid;
+			if (latestInferredSemantic.isPresent() && atResultPosition(latestInferredSemantic.get())) {
+				stampNid = stampForFormAtMoment(latestInferredSemantic.get(), InferredFormAtMoment.Kind.DEFINITION,
+						latestInferredSemantic.get().active() ? "the reasoner's inferred definition differs"
+								: "the form there is retired, and the reasoner has an inferred definition", true);
+				if (stampNid == 0) {
+					return;
+				}
+			}
+			ImmutableList<Object> fields = Lists.immutable.of(nnf.sourceGraph());
+			processSemantic(rs.getViewCalculator().updateFields(semanticEntity.nid(), fields, stampNid));
+			changedConcepts.add(semanticEntity.referencedComponentNid());
 		}
 	}
 
@@ -734,10 +967,21 @@ public class InferredResultsWriter {
 			}
 		}
 		if (navigationChanged) {
+			long stampNid = updateStampNid;
+			if (latestInferredNavigationSemantic.isPresent() && atResultPosition(latestInferredNavigationSemantic.get())) {
+				ImmutableList<Object> there = latestInferredNavigationSemantic.get().fieldValues();
+				stampNid = stampForFormAtMoment(latestInferredNavigationSemantic.get(), InferredFormAtMoment.Kind.NAVIGATION,
+						joined(setDifference("parents", parentNids, LongSets.immutable.of(((LongIdSet) there.get(1)).toArray())),
+								setDifference("children", childNids, LongSets.immutable.of(((LongIdSet) there.get(0)).toArray()))),
+						true);
+				if (stampNid == 0) {
+					return;
+				}
+			}
 			LongIdSet newParentIds = LongIds.set.of(parentNids.toArray());
 			LongIdSet newChildIds = LongIds.set.of(childNids.toArray());
 			processSemantic(rs.getViewCalculator().updateFields(semanticEntity.nid(),
-					Lists.immutable.of(newChildIds, newParentIds), updateStampNid));
+					Lists.immutable.of(newChildIds, newParentIds), stampNid));
 			changedConcepts.add(semanticEntity.referencedComponentNid());
 		}
 	}

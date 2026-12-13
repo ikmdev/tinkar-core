@@ -42,6 +42,8 @@ import dev.ikm.tinkar.reasoner.service.ClassifierResults;
 import dev.ikm.tinkar.reasoner.service.ReasonerService;
 import dev.ikm.tinkar.terms.KernelConcept;
 import dev.ikm.tinkar.terms.KernelPattern;
+import dev.ikm.tinkar.common.id.LongIds;
+import org.eclipse.collections.api.factory.Lists;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -65,13 +67,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The reasoner's results are written where the stated definitions were read: on the view's path,
  * at the view's time. A view at an earlier moment then reads the results of that moment, a second
  * classification there writes nothing, and a concept whose stated definition is retired at a
- * moment has no inferred form from that moment on.
+ * moment has no inferred form from that moment on. Nor has a concept that never had a stated form.
  *
- * <p>The store is the starter set with four concepts whose stated definitions change on four
+ * <p>The store is the starter set with five concepts whose stated definitions change on four
  * dates. It is classified at Latest first, as a knowledge base that was only ever classified at
  * Latest, and then at each date in time order.
  *
  * <ul>
+ * <li>Before the first date: D, with no stated definition, has inferred parents from an input.</li>
  * <li>First date: P is a kind of the root; A and B are kinds of P.</li>
  * <li>Second date: B becomes a kind of A; C, new, is a kind of P.</li>
  * <li>Third date: the definitions of A and of C are retired. B still names A.</li>
@@ -90,6 +93,8 @@ class InferredResultsAtMomentIT {
     private static final long SECOND = Instant.parse("2026-03-01T00:00:00Z").toEpochMilli();
     private static final long THIRD = Instant.parse("2026-04-01T00:00:00Z").toEpochMilli();
     private static final long FOURTH = Instant.parse("2026-05-01T00:00:00Z").toEpochMilli();
+    /** The time of an input's inferred parents for D, which has no stated definition. */
+    private static final long BEFORE = Instant.parse("2026-01-15T00:00:00Z").toEpochMilli();
     /** A time with no change of its own, between the first date and the second. */
     private static final long BETWEEN = Instant.parse("2026-02-11T00:00:00Z").toEpochMilli();
 
@@ -97,6 +102,7 @@ class InferredResultsAtMomentIT {
     private final PublicId a = id("A");
     private final PublicId b = id("B");
     private final PublicId c = id("C");
+    private final PublicId d = id("D");
 
     private ClassifierResults firstAgain;
     private ClassifierResults between;
@@ -121,6 +127,14 @@ class InferredResultsAtMomentIT {
         StoreWriter writer = new StoreWriter(Calculators.Stamp.DevelopmentLatest());
         EntityService.get().beginLoadPhase();
         try {
+            // D has inferred parents from an input, and has never had a stated definition.
+            Stamp before = active(BEFORE);
+            writer.concept(before, d);
+            writer.semantic(before,
+                    PublicIds.of(UuidT5Generator.singleSemanticUuid(KernelPattern.INFERRED_NAVIGATION_PATTERN.publicId(), d)),
+                    KernelPattern.INFERRED_NAVIGATION_PATTERN, nid(d),
+                    Lists.immutable.of(LongIds.set.empty(), LongIds.set.of(KernelConcept.ROOT_VERTEX.nid())));
+
             Stamp first = active(FIRST);
             for (PublicId concept : new PublicId[] {p, a, b}) {
                 writer.concept(first, concept);
@@ -264,6 +278,16 @@ class InferredResultsAtMomentIT {
         assertTrue(definition.active());
         assertEquals(Set.of(nid(p)), parents(at(THIRD), a));
         assertEquals(Set.of(nid(a)), parents(at(THIRD), b));
+    }
+
+    @Test
+    @DisplayName("A concept with no stated form has no inferred form")
+    void noStatedFormNoInferredForm() {
+        assertEquals(Set.of(KernelConcept.ROOT_VERTEX.nid()), parents(at(BEFORE), d), "the input's parents, before");
+        SemanticEntityVersion emptied = navigation(at(FIRST), d).orElseThrow();
+        assertEquals(FIRST, emptied.stamp().time(), "emptied at the first moment the reasoner ran");
+        assertEquals(Set.of(), parents(at(FIRST), d));
+        assertEquals(Set.of(), parents(Coordinates.View.DefaultView(), d), "and at Latest");
     }
 
     @Test

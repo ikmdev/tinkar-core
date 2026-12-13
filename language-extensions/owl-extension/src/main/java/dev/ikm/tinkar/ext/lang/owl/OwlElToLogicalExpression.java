@@ -6,6 +6,7 @@ import dev.ikm.elk.snomed.model.Concept;
 import dev.ikm.elk.snomed.model.ConcreteRole;
 import dev.ikm.elk.snomed.model.ConcreteRoleType;
 import dev.ikm.elk.snomed.model.Definition;
+import dev.ikm.elk.snomed.model.DefinitionType;
 import dev.ikm.elk.snomed.model.Role;
 import dev.ikm.elk.snomed.model.RoleGroup;
 import dev.ikm.elk.snomed.model.RoleType;
@@ -26,6 +27,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 
 public class OwlElToLogicalExpression {
@@ -95,6 +97,50 @@ public class OwlElToLogicalExpression {
 		for (Definition def : con.getGciDefinitions()) {
 			processDefinition(def, true);
 		}
+	}
+
+	/**
+	 * Writes a concept in its primitive form: one necessary set of every parent and role its
+	 * definitions state and, for an attribute, of every parent attribute its property axioms state.
+	 * There is no sufficient set, no inclusion set and no property set. A concept written this way
+	 * keeps its place under its parents, and nothing is inferred to be under it or equivalent to it.
+	 * An attribute written this way is a primitive concept under its parent attributes and no
+	 * longer a role: its transitivity, reflexivity and chains are left out.
+	 *
+	 * @param con              the concept's definitions, or null when its axioms state none
+	 * @param roleType         the concept as an attribute, or null when its axioms state none
+	 * @param concreteRoleType the concept as a data attribute, or null when its axioms state none
+	 * @param attributeParent  the parent to give an attribute whose axioms state no parent, such as
+	 *                         one stated only as transitive; empty to write such an attribute as stated
+	 * @return whether a necessary set was written; false when the axioms state no parent and no role
+	 */
+	protected boolean processAsPrimitive(Concept con, RoleType roleType, ConcreteRoleType concreteRoleType,
+			OptionalLong attributeParent) {
+		Definition necessary = new Definition();
+		necessary.setDefinitionType(DefinitionType.SubConcept);
+		if (con != null) {
+			for (Definition def : con.getDefinitions()) {
+				def.getSuperConcepts().forEach(necessary::addSuperConcept);
+				def.getUngroupedRoles().forEach(necessary::addUngroupedRole);
+				def.getUngroupedConcreteRoles().forEach(necessary::addUngroupedConcreteRole);
+				def.getRoleGroups().forEach(necessary::addRoleGroup);
+			}
+		}
+		if (roleType != null) {
+			roleType.getSuperRoleTypes().forEach(parent -> necessary.addSuperConcept(new Concept(parent.getId())));
+		}
+		if (concreteRoleType != null) {
+			concreteRoleType.getSuperConcreteRoleTypes().forEach(parent -> necessary.addSuperConcept(new Concept(parent.getId())));
+		}
+		if (roleType != null && necessary.getSuperConcepts().isEmpty() && attributeParent.isPresent()) {
+			necessary.addSuperConcept(new Concept(attributeParent.getAsLong()));
+		}
+		if (necessary.getSuperConcepts().isEmpty() && necessary.getUngroupedRoles().isEmpty()
+				&& necessary.getUngroupedConcreteRoles().isEmpty() && necessary.getRoleGroups().isEmpty()) {
+			return false;
+		}
+		processDefinition(necessary, false);
+		return true;
 	}
 
 	private Atom[] toArray(List<Atom> exprs) {

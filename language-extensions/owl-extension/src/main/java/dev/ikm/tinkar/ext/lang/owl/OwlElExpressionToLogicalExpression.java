@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
@@ -32,10 +33,38 @@ public class OwlElExpressionToLogicalExpression extends OwlElToLogicalExpression
 
 	private SnomedOntology ontology;
 
+	private final boolean primitive;
+
+	private final OptionalLong attributeParent;
+
 	public OwlElExpressionToLogicalExpression(List<String> owlExpressions, long conceptNid) {
+		this(owlExpressions, conceptNid, false);
+	}
+
+	/**
+	 * @param owlExpressions the OWL axioms of a concept
+	 * @param conceptNid     the concept
+	 * @param primitive      whether to write the concept in its primitive form: one necessary set of
+	 *                       what its axioms state, with no sufficient, inclusion or property set
+	 */
+	public OwlElExpressionToLogicalExpression(List<String> owlExpressions, long conceptNid, boolean primitive) {
+		this(owlExpressions, conceptNid, primitive, OptionalLong.empty());
+	}
+
+	/**
+	 * @param owlExpressions  the OWL axioms of a concept
+	 * @param conceptNid      the concept
+	 * @param primitive       whether to write the concept in its primitive form
+	 * @param attributeParent in the primitive form, the parent to give an attribute whose axioms
+	 *                        state no parent; empty to write such an attribute as stated
+	 */
+	public OwlElExpressionToLogicalExpression(List<String> owlExpressions, long conceptNid, boolean primitive,
+			OptionalLong attributeParent) {
 		super();
 		this.owlExpressions = owlExpressions;
 		this.conceptNid = conceptNid;
+		this.primitive = primitive;
+		this.attributeParent = attributeParent;
 	}
 
 	private static String uuidMatchToNid(MatchResult uuidMatch, boolean sub_object_property) {
@@ -83,6 +112,12 @@ public class OwlElExpressionToLogicalExpression extends OwlElToLogicalExpression
 		if (!owlExpressions.isEmpty()) {
 			load();
 			Concept con = ontology.getConcept(conceptNid);
+			// The primitive form is one necessary set and nothing else. Axioms that state no parent and
+			// no role, such as a transitive attribute with no parent attribute where the importer names
+			// no parent for one, are written as stated.
+			if (primitive && processAsPrimitive(con, ontology.getRoleType(conceptNid),
+					ontology.getConcreteRoleType(conceptNid), attributeParent))
+				return builder.build();
 			if (con != null)
 				process(con);
 			// TODO role & concrete role

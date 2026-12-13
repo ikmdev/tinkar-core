@@ -20,7 +20,9 @@ import java.util.Set;
 import java.util.TreeSet;
 
 import org.eclipse.collections.api.block.procedure.primitive.LongObjectProcedure;
+import org.eclipse.collections.api.factory.Lists;
 import org.eclipse.collections.api.factory.Sets;
+import org.eclipse.collections.api.list.ImmutableList;
 import org.eclipse.collections.api.list.primitive.ImmutableLongList;
 import org.eclipse.collections.api.map.primitive.ImmutableLongObjectMap;
 import org.eclipse.collections.api.map.primitive.MutableLongObjectMap;
@@ -62,7 +64,14 @@ public class ClassifierResults implements Encodable {
     private final ImmutableLongObjectMap<Set<long[]>> conceptsWithCycles;
     private final ImmutableLongSet orphanedConcepts;
 
+    /**
+     * The results not written where they were made, because a form was already there. Not
+     * encoded: a decoded result has none.
+     */
+    private final ImmutableList<InferredFormAtMoment> formsAtMoment;
+
     private ClassifierResults(DecoderInput data) {
+        this.formsAtMoment = Lists.immutable.empty();
         this.classificationConceptSet = LongLists.immutable.of(data.readNidArray());
         this.conceptsWithInferredChanges = LongLists.immutable.of(data.readNidArray());
         this.conceptsWithNavigationChanges = LongLists.immutable.of(data.readNidArray());
@@ -104,6 +113,25 @@ public class ClassifierResults implements Encodable {
                              ImmutableLongList conceptsWithNavigationChanges,
                              Set<ImmutableLongList> equivalentSets,
                              ViewCoordinateRecord viewCoordinateRecord) {
+        this(classificationConceptSet, conceptsWithInferredChanges, conceptsWithNavigationChanges, equivalentSets,
+                viewCoordinateRecord, Lists.immutable.empty());
+    }
+
+    /**
+     * Instantiates a new classifier results, with the results not written where they were made.
+     *
+     * @param classificationConceptSet the affected concepts
+     * @param equivalentSets           the equivalent sets
+     * @param viewCoordinateRecord     the view the results are read with
+     * @param formsAtMoment            the results not written where they were made, because a form was already there
+     */
+    public ClassifierResults(ImmutableLongList classificationConceptSet,
+                             ImmutableLongList conceptsWithInferredChanges,
+                             ImmutableLongList conceptsWithNavigationChanges,
+                             Set<ImmutableLongList> equivalentSets,
+                             ViewCoordinateRecord viewCoordinateRecord,
+                             ImmutableList<InferredFormAtMoment> formsAtMoment) {
+        this.formsAtMoment = formsAtMoment;
         this.classificationConceptSet = classificationConceptSet;
         this.conceptsWithInferredChanges = conceptsWithInferredChanges;
         this.conceptsWithNavigationChanges = conceptsWithNavigationChanges;
@@ -136,6 +164,7 @@ public class ClassifierResults implements Encodable {
                              ImmutableLongObjectMap<Set<long[]>> conceptsWithCycles,
                              ImmutableLongSet orphans,
                              ViewCoordinateRecord viewCoordinateRecord) {
+        this.formsAtMoment = Lists.immutable.empty();
         this.classificationConceptSet = classificationConceptSet;
         this.conceptsWithInferredChanges = LongLists.immutable.empty();
         this.conceptsWithNavigationChanges = LongLists.immutable.empty();
@@ -189,7 +218,8 @@ public class ClassifierResults implements Encodable {
                 + ", navigation changes=" + this.conceptsWithNavigationChanges.size()
                 + ", equivalentSets="
                 + this.equivalentSets.size() + ", Orphans detected=" + orphanedConcepts.size()
-                + " Concepts with cycles=" + conceptsWithCycles.size() + '}';
+                + " Concepts with cycles=" + conceptsWithCycles.size()
+                + ", forms already at the moment=" + formsAtMoment.size() + '}';
     }
 
     public ImmutableLongList getClassificationConceptSet() {
@@ -222,5 +252,15 @@ public class ClassifierResults implements Encodable {
 
     public ImmutableLongList getConceptsWithInferredChanges() {
         return conceptsWithInferredChanges;
+    }
+
+    /**
+     * The results not written where they were made, because the view already read a form of that
+     * kind at the very path and time of the result.
+     *
+     * @return those results, each with how it differs and what was done
+     */
+    public ImmutableList<InferredFormAtMoment> getFormsAtMoment() {
+        return formsAtMoment;
     }
 }
