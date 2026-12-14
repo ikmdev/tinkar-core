@@ -329,6 +329,31 @@ class SnomedRf2ImporterIT {
         List<Object> drugIdentifiers = EntityService.get().semanticsForComponentOfPattern(drug, KernelPattern.IDENTIFIER_PATTERN.nid())
                 .map(s -> stamps.latest(s).get().fieldValues().get(1)).map(Object.class::cast).toList();
         assertTrue(drugIdentifiers.contains("999"), "a class with only a label carries its IRI's RxCUI: " + drugIdentifiers);
+
+        // IKM authored its RxNorm starter data by hand, one commit for each edit, so each of its stated
+        // definitions' edits was a moment of its own for the reasoner. The importer writes the latest
+        // state of each component as one layer: the RxNorm starter data author, the Primordial module,
+        // the Primordial (pre-inception) time, the release's path.
+        java.util.Set<Long> starterStampNids = new java.util.HashSet<>();
+        for (String component : List.of("eaeb4482-4c5b-4c0c-9d41-fa021bd10c30", "2449b622-3e00-4cc8-b386-ed87ead8286b",
+                "d2a8460f-0676-4f0b-aa0f-b6275b5506a0", "8b5f06c8-4ec5-4918-8a6c-fa11fe41264a")) {
+            long componentNid = PrimitiveData.nid(PublicIds.of(UUID.fromString(component)));
+            EntityHandle.get(componentNid).expectEntity().versions()
+                    .forEach(version -> starterStampNids.add(version.stampNid()));
+            EntityService.get().forEachSemanticForComponent(componentNid, semantic -> {
+                if (semantic.patternNid() != KernelPattern.EL_PLUS_PLUS_INFERRED_AXIOMS_PATTERN.nid()
+                        && semantic.patternNid() != KernelPattern.INFERRED_NAVIGATION_PATTERN.nid()
+                        && semantic.patternNid() != KernelPattern.STATED_NAVIGATION_PATTERN.nid()) {
+                    semantic.versions().forEach(version -> starterStampNids.add(version.stampNid()));
+                }
+            });
+        }
+        assertEquals(1, starterStampNids.size(), "one stamp for the starter data: " + starterStampNids.stream()
+                .map(stampNid -> EntityHandle.get(stampNid).expectStamp().toString()).toList());
+        dev.ikm.tinkar.entity.StampEntity starterStamp = EntityHandle.get(starterStampNids.iterator().next()).expectStamp();
+        assertEquals(PrimitiveData.PRE_INCEPTION_TIME, starterStamp.time());
+        assertEquals(KernelConcept.PRIMORDIAL_MODULE.nid(), starterStamp.moduleNid());
+        assertEquals("RxNorm Starter Data Author", PrimitiveData.text(starterStamp.authorNid()));
     }
 
     /**

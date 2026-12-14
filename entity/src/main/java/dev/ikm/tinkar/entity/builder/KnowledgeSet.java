@@ -414,8 +414,29 @@ public final class KnowledgeSet {
      *                               pending version lacks meaning or purpose
      */
     public void write() {
+        replay();
+        verifyReferentialClosure();
+    }
+
+    /**
+     * Writes the set as a layer over a store that already holds other knowledge: an importer's
+     * starter data, written before the release it is the model of. As {@link #write()}, except
+     * that the closure gate covers only the references this set's own writes make. The other
+     * knowledge in the store is not the set's to verify, and is not swept: a store holding a
+     * terminology holds millions of semantics.
+     *
+     * @throws IllegalStateException if any opened declaration is incomplete, as {@link #write()}
+     */
+    public void writeLayer() {
+        replay();
+        verifyLayerClosure();
+    }
+
+    /** Replays every declaration into the open datastore, recording each entity it writes. */
+    private void replay() {
+        registry.clearWritten();
         for (Stamp stamp : declaredStamps) {
-            ComponentLedger.putStampEntity(stamp, EntityService.get().nidForStamp(stamp.publicId()));
+            registry.recordWritten(ComponentLedger.putStampEntity(stamp, EntityService.get().nidForStamp(stamp.publicId())));
         }
         // Every declared component's nid first, each under its own pattern, so a reference to
         // one not yet written resolves to it and never mints a concept's nid for a pattern or
@@ -438,7 +459,6 @@ public final class KnowledgeSet {
         for (PatternBuilder builder : patterns.values()) {
             builder.writeInto();
         }
-        verifyReferentialClosure();
     }
 
     /**
@@ -461,8 +481,38 @@ public final class KnowledgeSet {
      */
     private void verifyReferentialClosure() {
         List<String> dangling = new ArrayList<>();
-        EntityStore.current().forEachSemanticNid(nid -> {
-            if (EntityHandle.get(nid).orNull() instanceof SemanticEntity<?> semantic) {
+        EntityStore.current().forEachSemanticNid(nid -> requireReferencesPresent(dangling, EntityHandle.get(nid).orNull()));
+        EntityStore.current().forEachPatternNid(nid -> requireReferencesPresent(dangling, EntityHandle.get(nid).orNull()));
+        EntityStore.current().forEachStampNid(nid -> requireReferencesPresent(dangling, EntityHandle.get(nid).orNull()));
+        reportClosure(dangling, "");
+    }
+
+    /**
+     * The closure gate of a layer ({@link #writeLayer()}): the gate of
+     * {@link #verifyReferentialClosure()}, over the entities this set's replay wrote, each as
+     * written, so only the references its own versions make.
+     *
+     * @throws IllegalStateException if any reference does not resolve and closure is enforced
+     */
+    private void verifyLayerClosure() {
+        List<String> dangling = new ArrayList<>();
+        for (Entity<?> entity : registry.written()) {
+            requireReferencesPresent(dangling, entity);
+        }
+        reportClosure(dangling, " of the set's own writes");
+    }
+
+    /**
+     * Records every reference one entity makes that does not resolve: a semantic's referenced
+     * component, pattern and component-valued fields; a pattern's meaning, purpose and field
+     * definitions; a stamp's status, author, module and path. A concept makes none of its own.
+     *
+     * @param dangling the accumulating list of dangling-reference descriptions
+     * @param entity   the entity, or {@code null} for a nid with no entity
+     */
+    private static void requireReferencesPresent(List<String> dangling, Entity<?> entity) {
+        switch (entity) {
+            case SemanticEntity<?> semantic -> {
                 requirePresent(dangling, semantic, "referenced component", semantic.referencedComponentNid());
                 requirePresent(dangling, semantic, "pattern", semantic.patternNid());
                 for (SemanticEntityVersion version : semantic.versions()) {
@@ -471,9 +521,7 @@ public final class KnowledgeSet {
                     }
                 }
             }
-        });
-        EntityStore.current().forEachPatternNid(nid -> {
-            if (EntityHandle.get(nid).orNull() instanceof PatternEntity<?> pattern) {
+            case PatternEntity<?> pattern -> {
                 for (PatternEntityVersion version : pattern.versions()) {
                     requirePresent(dangling, pattern, "pattern meaning", version.semanticMeaningNid());
                     requirePresent(dangling, pattern, "pattern purpose", version.semanticPurposeNid());
@@ -484,9 +532,7 @@ public final class KnowledgeSet {
                     }
                 }
             }
-        });
-        EntityStore.current().forEachStampNid(nid -> {
-            if (EntityHandle.get(nid).orNull() instanceof StampEntity<?> stamp) {
+            case StampEntity<?> stamp -> {
                 for (StampEntityVersion version : stamp.versions()) {
                     requirePresent(dangling, stamp, "stamp status", version.stateNid());
                     requirePresent(dangling, stamp, "stamp author", version.authorNid());
@@ -494,9 +540,23 @@ public final class KnowledgeSet {
                     requirePresent(dangling, stamp, "stamp path", version.pathNid());
                 }
             }
-        });
+            case null, default -> {
+            }
+        }
+    }
+
+    /**
+     * Reports a closure gate's result: every dangling reference, loudly, and fatally when
+     * closure is enforced.
+     *
+     * @param dangling the dangling-reference descriptions
+     * @param scope    what was swept, for the report ({@code ""} for the whole store)
+     * @throws IllegalStateException if any reference does not resolve and closure is enforced
+     */
+    private void reportClosure(List<String> dangling, String scope) {
         if (!dangling.isEmpty()) {
-            StringBuilder message = new StringBuilder("Knowledge set referential-closure violation — ")
+            StringBuilder message = new StringBuilder("Knowledge set referential-closure violation")
+                    .append(scope).append(" — ")
                     .append(dangling.size())
                     .append(" dangling reference(s). Every reference must resolve within the set's closure")
                     .append(" (its own declarations plus declared external dependencies); an undeclared")
@@ -515,8 +575,8 @@ public final class KnowledgeSet {
                 throw new IllegalStateException(violation);
             }
         } else {
-            LOG.info("Knowledge set {} referential closure verified — 0 dangling references"
-                            + " (enforcement {}).", uuid,
+            LOG.info("Knowledge set {} referential closure{} verified — 0 dangling references"
+                            + " (enforcement {}).", uuid, scope,
                     Boolean.getBoolean(ENFORCE_CLOSURE_PROPERTY) ? "on" : "off");
         }
     }

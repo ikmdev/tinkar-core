@@ -24,13 +24,16 @@ import java.util.UUID;
 /**
  * The concepts and pattern of IKM's GUDID starter data the importer writes with, by the UUIDs of
  * IKM's {@code GudidTerm} binding ({@code ikmdev/gudid-data}, {@code gudid-starterdata}). The
- * starter data carried in this module defines them; the importer only refers to them.
+ * starter data the importer writes first ({@link GudidStarterData}) defines them; the release's
+ * writes only refer to them.
  */
 final class GudidTerms {
 
-    /** The GUDID author, every stamp's author. */
+    /** The GUDID author, the author of every stamp of the release. */
     static final EntityProxy.Concept AUTHOR = concept("abcc8d16-6c3a-4d74-a83e-e766dcd6fe3d");
-    /** The GUDID module, every stamp's module. */
+    /** The GUDID starter data author, the author of the starter data layer's stamp. Not IKM's. */
+    static final EntityProxy.Concept STARTER_AUTHOR = concept("1ac26818-1e1a-40de-aa20-3abac579c7fb");
+    /** The GUDID module, the module of every stamp of the release. */
     static final EntityProxy.Concept MODULE = concept("7d48d128-83bc-4831-a00a-56dbf1d2a812");
     /** Identifier source of an FDA product code. */
     static final EntityProxy.Concept FDA_PRODUCT_CODE = concept("f9e9fadd-1870-4eaf-85f2-a694740ec47a");

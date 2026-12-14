@@ -6,8 +6,9 @@
 	<name>Importer: GUDID</name>
 	<description>Imports the FDA's Global Unique Device Identification Database (AccessGUDID's delimited
 		release, with the FDA product classification file) on the starter set. Ported from IKM's
-		gudid-data transformation plugin onto the store writer, keeping its identities; carries IKM's
-		GUDID starter data (its module, author, identifier sources, specialties and GMDN pattern).</description>
+		gudid-data transformation plugin onto the store writer, keeping its identities; writes IKM's
+		GUDID starter data (its module, author, identifier sources, specialties and GMDN pattern) as one
+		layer.</description>
 	<dependencies>
 		<dependency>
 			<groupId>${project.groupId}</groupId>

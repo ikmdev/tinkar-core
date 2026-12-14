@@ -6,7 +6,7 @@
 	<name>Importer: RxNorm OWL</name>
 	<description>Imports RxNorm in OWL functional syntax (NLM's pilot "Defined RxNorm with SNOMED CT
 		classes"), after SNOMED CT. Ported from IKM's rxnorm-data transformation plugin onto the
-		store writer; carries IKM's RxNorm starter data (its patterns and identifier sources).</description>
+		store writer; writes IKM's RxNorm starter data (its patterns and identifier sources) as one layer.</description>
 	<dependencies>
 		<dependency>
 			<groupId>${project.groupId}</groupId>

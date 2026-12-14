@@ -23,8 +23,8 @@ import dev.ikm.tinkar.common.util.uuid.UuidT5Generator;
 import dev.ikm.tinkar.common.util.uuid.UuidUtil;
 import dev.ikm.tinkar.entity.builder.ActiveStamp;
 import dev.ikm.tinkar.entity.builder.InactiveStamp;
+import dev.ikm.tinkar.entity.builder.KnowledgeSet;
 import dev.ikm.tinkar.entity.builder.Stamp;
-import dev.ikm.tinkar.entity.load.LoadEntitiesFromProtobufFile;
 import dev.ikm.tinkar.entity.transaction.Transaction;
 import dev.ikm.tinkar.ext.lang.owl.Rf2OwlToLogicAxiomTransformer;
 import dev.ikm.tinkar.importer.ImportException;
@@ -42,7 +42,6 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -64,14 +63,13 @@ import java.util.zip.ZipFile;
  * classes", after SNOMED CT, whose concepts its axioms use. Ported from IKM's {@code rxnorm-data}
  * transformation plugin; identities are minted as that plugin mints them, so the two agree.
  *
- * <p>Before the classes, the importer loads IKM's RxNorm starter data, carried in this module:
+ * <p>Before the classes, the importer writes IKM's RxNorm starter data ({@link RxnormStarterData}):
  * the RxNorm module, the identifier sources (RxCUI, VUID, NDC, SNOMED CT) and the patterns RxNorm's
  * annotations are recorded in (qualitative distinction, quantity, schedule, human and veterinary
- * drug, Tall Man synonym). The carried copy is IKM's export without its inferred navigation
- * semantics, which assembly derives itself: IKM's listed the legacy user-interface concepts the
- * starter set does not restate as children of Author, references no store can resolve and a
- * Rocks64 store cannot load (IKE-Network/ike-issues#1301). Then, for each class, every write under
- * the file's release date:
+ * drug, Tall Man synonym). It is a layer of its own, as LOINC's importer writes its starter data:
+ * by the RxNorm starter data author, on the Primordial module, at the Primordial (pre-inception)
+ * time, and on the release's path. Then, for each class, every write under the file's release
+ * date:
  * <ul>
  *   <li>the concept, merged with the SNOMED CT concept it cross-references, if any;</li>
  *   <li>descriptions: RxNorm name (fully qualified), RxNorm and prescribable synonyms, Tall Man
@@ -92,7 +90,7 @@ import java.util.zip.ZipFile;
  *   <dt>{@code namespace}</dt><dd>the namespace identities are minted in (default SNOMED CT's, as
  *   IKM's pipeline has it).</dd>
  *   <dt>{@code path}</dt><dd>the path concept's UUID (default the development path).</dd>
- *   <dt>{@code starterData}</dt><dd>{@code false} to skip loading the RxNorm starter data.</dd>
+ *   <dt>{@code starterData}</dt><dd>{@code false} to skip writing the RxNorm starter data.</dd>
  *   <dt>{@code owlTransform}</dt><dd>{@code false} to leave axioms as syntax, untransformed.</dd>
  * </dl>
  */
@@ -100,7 +98,9 @@ public final class RxnormOwlImporter implements KnowledgeImporter {
 
     private static final Logger LOG = LoggerFactory.getLogger(RxnormOwlImporter.class);
 
-    private static final String STARTER_DATA = "rxnorm-starter-20250707-pb.zip";
+    /** The knowledge set the starter data is declared in; every identity in it is IKM's, declared. */
+    private static final String STARTER_DATA_SET = "e544bf8b-4d7a-4a28-b523-e5beafc53388";
+    private static final EntityProxy.Concept STARTER_AUTHOR = concept("2449b622-3e00-4cc8-b386-ed87ead8286b");
     private static final EntityProxy.Concept RXNORM_MODULE = concept("eaeb4482-4c5b-4c0c-9d41-fa021bd10c30");
     private static final EntityProxy.Concept SNOMED_IDENTIFIER = concept("a7035c97-c728-4e9e-99bb-21d3f5384583");
     private static final EntityProxy.Concept RXCUI_IDENTIFIER = concept("edcf08eb-f5c1-4893-9a51-53a9d8201d8f");
@@ -137,7 +137,7 @@ public final class RxnormOwlImporter implements KnowledgeImporter {
         StoreWriter.Tally before = writer.counts().tally();
 
         if (source.option("starterData").map(Boolean::parseBoolean).orElse(true)) {
-            details.put("starter data components", loadStarterData());
+            details.put("starter data components", writeStarterData(path));
         }
         Owl owl = readOwl(source.path());
         LocalDate releaseDate = source.option("releaseDate").map(LocalDate::parse).orElseGet(() -> dateIn(owl.name()));
@@ -188,26 +188,21 @@ public final class RxnormOwlImporter implements KnowledgeImporter {
         writer.statedParent(stamp, author.publicId(), KernelConcept.USER.publicId());
     }
 
-    /** The starter data, loaded from this module; components already present are merged. */
-    private static long loadStarterData() {
-        try (InputStream in = RxnormOwlImporter.class.getResourceAsStream(STARTER_DATA)) {
-            if (in == null) {
-                throw new ImportException("The RxNorm starter data " + STARTER_DATA + " is missing from the importer");
-            }
-            Path copy = Files.createTempFile("rxnorm-starter-", ".zip");
-            try {
-                Files.copy(in, copy, StandardCopyOption.REPLACE_EXISTING);
-                long loaded = new LoadEntitiesFromProtobufFile(copy.toFile()).compute().getTotalCount();
-                // The load ends the caller's bulk-load bracket (it is not nested); re-enter it
-                // for the writes that follow.
-                dev.ikm.tinkar.entity.EntityService.get().beginLoadPhase();
-                return loaded;
-            } finally {
-                Files.deleteIfExists(copy);
-            }
-        } catch (IOException e) {
-            throw new ImportException("Loading the RxNorm starter data failed", e);
-        }
+    /**
+     * Writes the starter data as a layer of its own, under one stamp: by the RxNorm starter data
+     * author, on the Primordial module, at the Primordial (pre-inception) time, on the release's
+     * path. Components already present are merged.
+     *
+     * @param path the release's path
+     * @return the number of components declared
+     */
+    private static long writeStarterData(ConceptFacade path) {
+        ActiveStamp starterStamp = new ActiveStamp(PrimitiveData.PRE_INCEPTION_TIME, STARTER_AUTHOR,
+                KernelConcept.PRIMORDIAL_MODULE, path);
+        KnowledgeSet set = KnowledgeSet.of(STARTER_DATA_SET);
+        RxnormStarterData.compose(set, starterStamp);
+        set.writeLayer();
+        return set.declarations().size();
     }
 
     private record Owl(String name, String text) {

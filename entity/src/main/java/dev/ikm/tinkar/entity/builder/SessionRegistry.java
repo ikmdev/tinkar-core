@@ -16,8 +16,11 @@
 package dev.ikm.tinkar.entity.builder;
 
 import dev.ikm.tinkar.common.id.PublicId;
+import dev.ikm.tinkar.entity.Entity;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -35,6 +38,31 @@ final class SessionRegistry {
 
     private final Map<UUID, String> identityOwners = new LinkedHashMap<>();
     private final Map<UUID, Stamp> stampsByUuid = new LinkedHashMap<>();
+    private final List<Entity<?>> written = new ArrayList<>();
+
+    /**
+     * Records an entity a replay wrote, as written: only this session's versions, before the
+     * store merges it with any it already holds.
+     *
+     * @param entity the entity as written
+     */
+    void recordWritten(Entity<?> entity) {
+        written.add(entity);
+    }
+
+    /**
+     * The entities written since {@link #clearWritten()}, in write order.
+     *
+     * @return the entities as written
+     */
+    List<Entity<?>> written() {
+        return written;
+    }
+
+    /** Forgets the entities written so far, at the start of a replay. */
+    void clearWritten() {
+        written.clear();
+    }
 
     /**
      * Registers an identity under every UUID it carries, rejecting any overlap with an

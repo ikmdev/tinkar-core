@@ -18,7 +18,6 @@ package dev.ikm.tinkar.entity.builder;
 import dev.ikm.tinkar.terms.KernelConcept;
 import dev.ikm.tinkar.terms.PatternFacade;
 import dev.ikm.tinkar.common.id.PublicId;
-import dev.ikm.tinkar.entity.EntityService;
 import dev.ikm.tinkar.entity.FieldDefinitionRecord;
 import dev.ikm.tinkar.entity.FieldDefinitionRecordBuilder;
 import dev.ikm.tinkar.entity.PatternRecord;
@@ -535,7 +534,7 @@ public final class PatternBuilder {
                     .fieldDefinitions(fieldDefinitions.toImmutable())
                     .build());
         }
-        EntityService.get().putEntity(
+        ledger.put(
                 PatternRecordBuilder.builder(bootstrap).versions(versions.toImmutable()).build());
     }
 

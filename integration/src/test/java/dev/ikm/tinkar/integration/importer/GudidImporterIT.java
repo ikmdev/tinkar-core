@@ -27,6 +27,7 @@ import dev.ikm.tinkar.entity.EntityHandle;
 import dev.ikm.tinkar.entity.EntityService;
 import dev.ikm.tinkar.entity.SemanticEntity;
 import dev.ikm.tinkar.entity.SemanticEntityVersion;
+import dev.ikm.tinkar.entity.StampEntity;
 import dev.ikm.tinkar.entity.graph.DiTreeEntity;
 import dev.ikm.tinkar.entity.graph.EntityVertex;
 import dev.ikm.tinkar.fixtures.TestConstants;
@@ -37,6 +38,7 @@ import dev.ikm.tinkar.importer.StoreWriter;
 import dev.ikm.tinkar.integration.helper.DataStore;
 import dev.ikm.tinkar.integration.helper.TestHelper;
 import dev.ikm.tinkar.terms.EntityFacade;
+import dev.ikm.tinkar.terms.KernelConcept;
 import dev.ikm.tinkar.terms.KernelPattern;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -105,7 +107,11 @@ class GudidImporterIT {
     private static final UUID PACER_PREMARKET = UUID.fromString("6144b5d0-52a2-55f2-86cf-1ca71643db74");
     private static final UUID PACER_GMDN = UUID.fromString("b9a5dff0-29d7-5863-a2a2-3f5013eee20f");
 
-    // IKM's GudidTerm concepts, from the starter data the importer carries.
+    // IKM's GudidTerm concepts, from the starter data the importer writes.
+    private static final UUID GUDID_MODULE = UUID.fromString("7d48d128-83bc-4831-a00a-56dbf1d2a812");
+    private static final UUID GUDID_AUTHOR = UUID.fromString("abcc8d16-6c3a-4d74-a83e-e766dcd6fe3d");
+    // Not IKM's: the starter data layer's own author.
+    private static final UUID GUDID_STARTER_AUTHOR = UUID.fromString("1ac26818-1e1a-40de-aa20-3abac579c7fb");
     private static final UUID UNKNOWN_SPECIALTY = UUID.fromString("a2daa52b-7f15-404e-adfe-f30959817d04");
     private static final UUID CARDIOVASCULAR = UUID.fromString("97cce489-04fb-47ae-abf4-d0cf4185ff36");
     private static final UUID GS1 = UUID.fromString("bd5c11e4-b0eb-4971-b5bf-7d1ccc778a73");
@@ -226,6 +232,35 @@ class GudidImporterIT {
         assertEquals(0, again.versioned(), again.toString());
         assertTrue(again.unchanged() > 0, again.toString());
         assertEquals(4L, again.details().get("devices"), "the archives as published read the same release");
+    }
+
+    @Test
+    @Order(6)
+    void writesTheStarterDataUnderOneStamp() {
+        // IKM authored its GUDID starter data by hand, one commit for each edit, so each of its stated
+        // definitions' edits was a moment of its own for the reasoner. The importer writes the latest
+        // state of each component as one layer: the GUDID starter data author, the Primordial module, the
+        // Primordial (pre-inception) time, the release's path. Two imports leave it so.
+        List<Long> stampNids = new ArrayList<>();
+        for (UUID component : List.of(GUDID_MODULE, GUDID_AUTHOR, GUDID_STARTER_AUTHOR, CARDIOVASCULAR,
+                UNKNOWN_SPECIALTY, GS1, GMDN_TERMS_PATTERN)) {
+            long nid = nid(component);
+            EntityHandle.get(nid).expectEntity().versions().forEach(version -> stampNids.add(version.stampNid()));
+            EntityService.get().forEachSemanticForComponent(nid, semantic -> {
+                if (semantic.patternNid() != KernelPattern.EL_PLUS_PLUS_INFERRED_AXIOMS_PATTERN.nid()
+                        && semantic.patternNid() != KernelPattern.INFERRED_NAVIGATION_PATTERN.nid()
+                        && semantic.patternNid() != KernelPattern.STATED_NAVIGATION_PATTERN.nid()) {
+                    semantic.versions().forEach(version -> stampNids.add(version.stampNid()));
+                }
+            });
+        }
+        assertEquals(1, stampNids.stream().distinct().count(), "one stamp for the starter data: " + stampNids.stream()
+                .distinct().map(stampNid -> EntityHandle.get(stampNid).expectStamp().toString()).toList());
+        StampEntity stamp = EntityHandle.get(stampNids.getFirst()).expectStamp();
+        assertEquals(PrimitiveData.PRE_INCEPTION_TIME, stamp.time());
+        assertEquals(KernelConcept.PRIMORDIAL_MODULE.nid(), stamp.moduleNid());
+        assertEquals(nid(GUDID_STARTER_AUTHOR), stamp.authorNid());
+        assertEquals(KernelConcept.DEVELOPMENT_PATH.nid(), stamp.pathNid());
     }
 
     /** An import as kb-assemble runs one: inside the bulk-load bracket. */

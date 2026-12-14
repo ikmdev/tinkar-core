@@ -592,7 +592,7 @@ public final class ConceptBuilder {
                     .stampNid(ledger.writeStamp(stamp))
                     .build());
         }
-        EntityService.get().putEntity(
+        ledger.put(
                 ConceptRecordBuilder.builder(bootstrap).versions(versions.toImmutable()).build());
     }
 }

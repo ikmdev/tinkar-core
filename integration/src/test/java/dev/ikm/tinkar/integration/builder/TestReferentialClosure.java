@@ -43,7 +43,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Store-level regression for the referential-integrity closure gate
  * (IKE-Network/ike-issues#937): {@code KnowledgeSet.write()} sweeps every reference the
- * written store carries and reports each one that does not resolve to a present entity.
+ * written store carries and reports each one that does not resolve to a present entity;
+ * {@code KnowledgeSet.writeLayer()} sweeps only the references the set's own writes make.
  * The ledger below is deliberately <em>open</em> — in this bare ephemeral store, every
  * {@code KernelConcept} constant it cites is a forward-minted nid with no entity — and it is shaped
  * to exercise each swept surface: stamp dimensions (status, author, module, path),
@@ -173,5 +174,31 @@ class TestReferentialClosure {
                         PublicIds.list.of(PublicIds.of(BARE_MEMBER)));
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, bare::write);
         assertTrue(refused.getMessage().contains(BARE_MEMBER.toString()), refused.getMessage());
+    }
+
+    @Test
+    @Order(4)
+    @DisplayName("A layer's gate covers only its own writes: the rest of the store is not swept")
+    void aLayersGateCoversOnlyItsOwnWrites() {
+        // Written over a store that holds the open set: the layer's own stamp and name dangle in
+        // a bare store, and are reported; the open set's roster member and axiom are not the
+        // layer's, and are not.
+        KnowledgeSet layer = KnowledgeSet.of("96141e1b-09c8-4b38-80c1-abf8ade0a9d1");
+        ActiveStamp birth = Stamp.active("2026-08-11T00:00:00Z",
+                KernelConcept.USER, IkeConcept.DEVELOPMENT_MODULE, KernelConcept.DEVELOPMENT_PATH);
+        layer.concept("Layered kind (ClosureTest)").at(birth)
+                .synonym("Layered kind");
+        System.setProperty(ENFORCE_CLOSURE_PROPERTY, "true");
+        try {
+            IllegalStateException violation = assertThrows(IllegalStateException.class, layer::writeLayer);
+            String message = violation.getMessage();
+            assertTrue(message.contains("of the set's own writes"), message);
+            assertTrue(message.contains("stamp author"), message);
+            assertTrue(message.contains("field value"), message);
+            assertFalse(message.contains(ABSENT_MEMBER.toString()), message);
+            assertFalse(message.contains("graph vertex"), message);
+        } finally {
+            System.clearProperty(ENFORCE_CLOSURE_PROPERTY);
+        }
     }
 }

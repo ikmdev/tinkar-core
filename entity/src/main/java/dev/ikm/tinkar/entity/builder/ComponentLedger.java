@@ -33,6 +33,7 @@ import dev.ikm.tinkar.entity.SemanticRecord;
 import dev.ikm.tinkar.entity.SemanticRecordBuilder;
 import dev.ikm.tinkar.entity.SemanticVersionRecord;
 import dev.ikm.tinkar.entity.SemanticVersionRecordBuilder;
+import dev.ikm.tinkar.entity.Entity;
 import dev.ikm.tinkar.entity.StampRecord;
 import dev.ikm.tinkar.entity.StampVersionRecord;
 import dev.ikm.tinkar.entity.graph.DiGraphEntity;
@@ -658,6 +659,17 @@ final class ComponentLedger {
 
     // ------------------------------------------------------------------ replay
 
+    /**
+     * Writes an entity of this ledger's into the store and records it as written by the session,
+     * for the closure gate over the set's own writes ({@link KnowledgeSet#writeLayer()}).
+     *
+     * @param entity the entity, holding only this ledger's versions
+     */
+    void put(Entity<?> entity) {
+        EntityService.get().putEntity(entity);
+        registry.recordWritten(entity);
+    }
+
     /** The nid of this ledger's component as a concept, minted under the concept pattern if it is new. */
     long conceptNid() {
         return conceptNidFor(componentId);
@@ -690,7 +702,7 @@ final class ComponentLedger {
             for (UUID uuid : stampId.asUuidArray()) {
                 writtenStamps.add(uuid);
             }
-            putStampEntity(stamp, stampNid);
+            registry.recordWritten(putStampEntity(stamp, stampNid));
         }
         return stampNid;
     }
@@ -699,7 +711,7 @@ final class ComponentLedger {
      * Writes the stamp entity for a declared stamp under its nid. Writing the same stamp
      * again merges to the same entity.
      */
-    static void putStampEntity(Stamp stamp, long stampNid) {
+    static StampRecord putStampEntity(Stamp stamp, long stampNid) {
         PublicIdentifierRecord stampIdRecord = PublicIdentifierRecord.make(stamp.publicId());
         RecordListBuilder<StampVersionRecord> versionRecords = RecordListBuilder.make();
         StampRecord stampEntity = new StampRecord(stampIdRecord.mostSignificantBits(),
@@ -710,6 +722,7 @@ final class ComponentLedger {
                 conceptNidFor(stamp.path().publicId())));
         versionRecords.build();
         EntityService.get().putEntity(stampEntity);
+        return stampEntity;
     }
 
     /** Writes every description ledger and its dialect-acceptability semantic. */
@@ -734,7 +747,7 @@ final class ComponentLedger {
                             KernelConcept.DESCRIPTION_NOT_CASE_SENSITIVE, description.type))
                     .build());
         }
-        EntityService.get().putEntity(
+        put(
                 SemanticRecordBuilder.builder(bootstrap).versions(versions.toImmutable()).build());
 
         writeDialect(description, descriptionNid);
@@ -752,7 +765,7 @@ final class ComponentLedger {
                     .fieldValues(Lists.immutable.of(dialect.value()))
                     .build());
         }
-        EntityService.get().putEntity(
+        put(
                 SemanticRecordBuilder.builder(bootstrap).versions(versions.toImmutable()).build());
     }
 
@@ -787,7 +800,7 @@ final class ComponentLedger {
                     .fieldValues(Lists.immutable.of(tree))
                     .build());
         }
-        EntityService.get().putEntity(
+        put(
                 SemanticRecordBuilder.builder(bootstrap).versions(versions.toImmutable()).build());
     }
 
@@ -831,7 +844,7 @@ final class ComponentLedger {
                         .fieldValues(Lists.immutable.ofAll(materialized))
                         .build());
             }
-            EntityService.get().putEntity(
+            put(
                     SemanticRecordBuilder.builder(bootstrap).versions(versions.toImmutable()).build());
         }
     }
