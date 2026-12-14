@@ -123,6 +123,12 @@ class ChangeSetToolsTest {
     }
 
     static Path writeFormat2(Path file, List<TinkarMsg> records, boolean nameVersion) throws IOException {
+        return writeFormat2(file, records, nameVersion, Map.of(MODULE, "Test module"));
+    }
+
+    /** A format-2 change set whose manifest names {@code sections}, the modules and authors it depends on, by UUID. */
+    static Path writeFormat2(Path file, List<TinkarMsg> records, boolean nameVersion, Map<UUID, String> sections)
+            throws IOException {
         try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(file));
              IdentityIndex.Writer identities = new IdentityIndex.Writer(true)) {
             out.putNextEntry(new ZipEntry(ChangeSetFormat.IDENTITY_INDEX_RECORDS));
@@ -146,9 +152,11 @@ class ChangeSetToolsTest {
             manifest.getMainAttributes().putValue("Semantic-Count", Long.toString(byKind[1]));
             manifest.getMainAttributes().putValue("Pattern-Count", Long.toString(byKind[2]));
             manifest.getMainAttributes().putValue("Stamp-Count", Long.toString(byKind[3]));
-            Attributes module = new Attributes();
-            module.putValue("Description", "Test module");
-            manifest.getEntries().put(MODULE.toString(), module);
+            sections.forEach((uuid, description) -> {
+                Attributes section = new Attributes();
+                section.putValue("Description", description);
+                manifest.getEntries().put(uuid.toString(), section);
+            });
             out.putNextEntry(new ZipEntry(ChangeSetFormat.MANIFEST));
             manifest.write(out);
             out.closeEntry();
@@ -339,6 +347,45 @@ class ChangeSetToolsTest {
             assertFalse(listed.contains(otherModule));
         }
         assertTrue(new ChangeSetVerification(extension.toFile()).call().ok());
+    }
+
+    @Test
+    void modulesLeaveOutTheManifestSectionsOfTheStampsLeftOut() throws Exception {
+        UUID otherStamp = UUID.fromString("00000000-0000-0000-0000-000000000002");
+        UUID otherModule = UUID.fromString("00000000-0000-0000-0000-0000000000e5");
+        UUID otherAuthor = UUID.fromString("00000000-0000-0000-0000-0000000000e6");
+        TinkarMsg stampElsewhere = TinkarMsg.newBuilder().setStampChronology(StampChronology.newBuilder()
+                .setPublicId(id(otherStamp))
+                .setFirstStampVersion(StampVersion.newBuilder()
+                        .setStatusPublicId(id(STATUS)).setAuthorPublicId(id(otherAuthor))
+                        .setModulePublicId(id(otherModule)).setPathPublicId(id(PATH)).setTime(2_000))).build();
+        TinkarMsg conceptElsewhere = TinkarMsg.newBuilder().setConceptChronology(ConceptChronology.newBuilder()
+                .setPublicId(id(CONCEPT_B))
+                .addConceptVersions(ConceptVersion.newBuilder().setStampChronologyPublicId(id(otherStamp)))).build();
+        Map<UUID, String> named = new LinkedHashMap<>();
+        named.put(MODULE, "Test module");
+        named.put(AUTHOR, "Test author");
+        named.put(otherModule, "Komet's own module");
+        named.put(otherAuthor, "Komet's own author");
+        Path session = writeFormat2(dir.resolve("session.zip"), List.of(stamp(STAMP), stampElsewhere,
+                concept(CONCEPT_A, 1), conceptElsewhere), true, named);
+
+        Path extension = dir.resolve("extension.zip");
+        new ChangeSetCompaction(session.toFile(), extension.toFile(), null, java.util.Set.of(MODULE)).call();
+        assertEquals(java.util.Set.of(MODULE.toString(), AUTHOR.toString()), sectionNames(extension),
+                "the manifest names the module and author of the stamp kept, not of the one left out");
+
+        Path whole = dir.resolve("whole.zip");
+        new ChangeSetCompaction(session.toFile(), whole.toFile()).call();
+        assertEquals(java.util.Set.of(MODULE.toString(), AUTHOR.toString(), otherModule.toString(), otherAuthor.toString()),
+                sectionNames(whole), "without modules every section is carried");
+    }
+
+    /** The names of a change set's manifest sections: the modules and authors it depends on. */
+    static java.util.Set<String> sectionNames(Path changeSet) throws IOException {
+        try (ZipFile zip = new ZipFile(changeSet.toFile())) {
+            return ChangeSetFormat.manifest(zip).orElseThrow().getEntries().keySet();
+        }
     }
 
     /** The pattern sequence the table gives a component. */

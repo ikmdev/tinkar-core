@@ -78,6 +78,8 @@ import java.util.zip.ZipOutputStream;
  * knowledge base's extension does: a stamp in another module goes, a component left with no
  * version goes, and so does every reference only they made. A session file carries what Komet
  * wrote on its own beside the extension's content; this leaves the extension's content alone.
+ * The manifest then names only the modules and authors of the stamps kept: the source's names
+ * those of the stamps that went too, which an importer would look for and not find.
  */
 public final class ChangeSetCompaction extends TrackingCallable<ChangeSetCompaction.Result> {
 
@@ -568,6 +570,8 @@ public final class ChangeSetCompaction extends TrackingCallable<ChangeSetCompact
                 return PublicId.newBuilder().setSequence(sequence).build();
             };
             List<ChangeSetWriter.Entry> writtenEntries = new ArrayList<>();
+            // The modules and authors of the stamps written: with modules, the manifest names only these.
+            java.util.Set<UUID> stampedBy = new java.util.HashSet<>();
             try {
                 for (int i = 0; i < numbering.order.size(); i++) {
                     Bucket bucket = numbering.order.get(i);
@@ -578,6 +582,9 @@ public final class ChangeSetCompaction extends TrackingCallable<ChangeSetCompact
                     int ordinal = numbering.ordinalOf(uuids);
                     if (numbering.lastRecord.get(ordinal) != index) {
                         return; // a repeat; the component's last record carries it
+                    }
+                    if (record.hasStampChronology()) {
+                        noteModuleAndAuthor(record.getStampChronology(), stampedBy);
                     }
                     TinkarMsg rewritten = PublicIdRewriter.rewriteReferences(record, compact);
                     if (ChangeSetFormat.componentOf(rewritten).getUuidBitsCount() == 0) {
@@ -614,8 +621,11 @@ public final class ChangeSetCompaction extends TrackingCallable<ChangeSetCompact
                     references.flush();
                     zos.closeEntry();
                     zos.putNextEntry(new ZipEntry(ChangeSetFormat.MANIFEST));
+                    // With modules, the source's sections name the modules and authors of stamps that
+                    // were left out too; the importer would ask for each of them.
                     zos.write(ChangeSetWriter.manifestContent(ChangeSetWriter.counts(byKind), writtenEntries, numbering.rows.size(),
-                            ChangeSetWriter.sections(manifest),
+                            modules.isEmpty() ? ChangeSetWriter.sections(manifest)
+                                    : ChangeSetWriter.sections(manifest, stampedBy::contains),
                             ChangeSetFormat.vertexIdentityDerived(manifest.getMainAttributes())).getBytes(StandardCharsets.UTF_8));
                     zos.closeEntry();
                 }
@@ -681,6 +691,16 @@ public final class ChangeSetCompaction extends TrackingCallable<ChangeSetCompact
             }
         });
         return new KeptStamps(stamps);
+    }
+
+    /** Adds the module and author UUIDs of each of a stamp's versions. */
+    private static void noteModuleAndAuthor(dev.ikm.tinkar.schema.StampChronology stamp, java.util.Set<UUID> into) {
+        into.addAll(List.of(SchemaIds.uuids(stamp.getFirstStampVersion().getModulePublicId())));
+        into.addAll(List.of(SchemaIds.uuids(stamp.getFirstStampVersion().getAuthorPublicId())));
+        if (stamp.hasSecondStampVersion()) {
+            into.addAll(List.of(SchemaIds.uuids(stamp.getSecondStampVersion().getModulePublicId())));
+            into.addAll(List.of(SchemaIds.uuids(stamp.getSecondStampVersion().getAuthorPublicId())));
+        }
     }
 
     private boolean inModules(PublicId module) {

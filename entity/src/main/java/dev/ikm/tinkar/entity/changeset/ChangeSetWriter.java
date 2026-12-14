@@ -185,8 +185,33 @@ public final class ChangeSetWriter {
      * written from it.
      */
     public static String sections(Manifest manifest) {
+        return sections(manifest, _ -> true);
+    }
+
+    /**
+     * The named sections of a manifest rendered again, only those whose name has a UUID in
+     * {@code named}: a change set written from part of another names only the modules and authors
+     * of the stamps it carries, so an importer's dependency check asks for nothing it left out.
+     *
+     * @param manifest the source change set's manifest
+     * @param named    whether a UUID of a section's name is one the written change set uses
+     * @return the sections kept, rendered as {@link #sections(Manifest)} renders them
+     */
+    public static String sections(Manifest manifest, java.util.function.Predicate<java.util.UUID> named) {
         StringBuilder text = new StringBuilder();
         manifest.getEntries().forEach((name, attributes) -> {
+            boolean kept = false;
+            for (String part : name.split(",")) {
+                try {
+                    kept |= named.test(java.util.UUID.fromString(part.strip()));
+                } catch (IllegalArgumentException notUuid) {
+                    // A section named by something other than UUIDs is not a module or author.
+                    kept = true;
+                }
+            }
+            if (!kept) {
+                return;
+            }
             text.append("\nName: ").append(name).append("\n");
             attributes.forEach((key, value) -> text.append(key).append(": ").append(value).append("\n"));
         });
