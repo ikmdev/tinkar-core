@@ -41,6 +41,7 @@ import dev.ikm.elk.snomed.SnomedIsa;
 import dev.ikm.elk.snomed.SnomedOntology;
 import dev.ikm.elk.snomed.SnomedOntologyReasoner;
 import dev.ikm.elk.snomed.model.Concept;
+import dev.ikm.elk.snomed.model.RoleType;
 import dev.ikm.elk.snomed.model.Definition;
 import dev.ikm.tinkar.common.service.PrimitiveData;
 import dev.ikm.tinkar.coordinate.view.ViewCoordinateRecord;
@@ -295,6 +296,7 @@ public class ElkSnomedReasonerService extends ReasonerServiceBase {
 			reasoner.processUpdate(concept);
 			noteIfEdited(concept, before);
 		}
+		addRoleTypesNewToTheOntology();
 		data.initializeReasonerConceptSet();
 		resetRoleHierarchy();
 		try {
@@ -303,6 +305,22 @@ public class ElkSnomedReasonerService extends ReasonerServiceBase {
 			LOG.error(ex.getMessage());
 			editedSinceNormalForm = null;
 			throw new UnsupportedReasonerProcessIncremental(ex);
+		}
+	}
+
+	/**
+	 * Adds to the ontology each role type the updates made: a definition that names a concept as a
+	 * role no definition named before makes it a role type in the data alone. The ontology's role
+	 * types are those the role hierarchy is read for, so with it added the hierarchy differs from
+	 * the one the normal form was built with, and the normal form is built in full; left out, the
+	 * normal form looks up a role it was never given (pizza, 2025-06-27T13:30; IKE-Network/ike-issues#1478).
+	 */
+	private void addRoleTypesNewToTheOntology() {
+		for (RoleType roleType : data.getRoleTypes()) {
+			if (ontology.getRoleType(roleType.getId()) == null) {
+				LOG.info("Role type new at this update: " + PrimitiveData.text(roleType.getId()));
+				ontology.addRoleType(roleType);
+			}
 		}
 	}
 
