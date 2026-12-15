@@ -20,6 +20,7 @@ import dev.ikm.tinkar.common.id.LongIds;
 import dev.ikm.tinkar.common.id.PublicId;
 import dev.ikm.tinkar.common.id.PublicIds;
 import dev.ikm.tinkar.common.service.PrimitiveData;
+import dev.ikm.tinkar.entity.Entity;
 import dev.ikm.tinkar.entity.EntityHandle;
 import dev.ikm.tinkar.entity.EntityService;
 import dev.ikm.tinkar.entity.PublicIdentifierRecord;
@@ -43,7 +44,9 @@ import org.eclipse.collections.api.list.ImmutableList;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -67,6 +70,10 @@ import static dev.ikm.tinkar.common.service.PrimitiveData.SCOPED_PATTERN_PUBLICI
  *
  * <p>A store without the pattern (one built before the starter set declared it) keeps
  * transactions in memory only, as before; that is reported once per store start.
+ *
+ * <p>A version whose STAMP the store does not hold is not read: it has no time to order it by and
+ * no author. Such a version is damage, as when a change set was loaded without the change set that
+ * carried the STAMP; it is reported once per record and store start, and the store still starts.
  */
 final class TransactionRecords {
 
@@ -82,6 +89,8 @@ final class TransactionRecords {
 
     private static final AtomicLong LAST_RECORD_TIME = new AtomicLong();
     private static final AtomicBoolean WARNED = new AtomicBoolean();
+    /** The records reported for a version whose STAMP the store does not hold, by nid, since the store started. */
+    private static final Set<Long> REPORTED_MISSING_STAMPS = ConcurrentHashMap.newKeySet();
 
     private TransactionRecords() {
     }
@@ -131,9 +140,34 @@ final class TransactionRecords {
         return present;
     }
 
-    /** Lets the next store that lacks the pattern be reported again. */
+    /** Lets the next store that lacks the pattern, or holds a version with a missing STAMP, be reported again. */
     static void storeStarted() {
         WARNED.set(false);
+        REPORTED_MISSING_STAMPS.clear();
+    }
+
+    /**
+     * A record version's STAMP, or {@code null} when the store does not hold it, which is reported
+     * once per record and store start.
+     *
+     * @param entities the entity service to read through
+     * @param record   the record's nid and public id, for the report
+     * @param stampNid the version's STAMP nid
+     * @return the STAMP, or {@code null}
+     */
+    private static StampEntity<?> stampOrReport(EntityService entities, Entity<?> record, long stampNid) {
+        StampEntity<?> stamp = entities.getStampFast(stampNid);
+        if (stamp == null && REPORTED_MISSING_STAMPS.add(record.nid())) {
+            String stampId;
+            try {
+                stampId = PrimitiveData.publicId(stampNid).idString();
+            } catch (RuntimeException noKey) {
+                stampId = "nid " + stampNid;
+            }
+            LOG.warn("Transaction record {} has a version under STAMP {}, which the store does not hold;"
+                    + " that version is not read.", record.publicId().idString(), stampId);
+        }
+        return stamp;
     }
 
     /**
@@ -210,7 +244,10 @@ final class TransactionRecords {
             long authorNid = 0;
             long initiated = Long.MAX_VALUE;
             for (SemanticEntityVersion version : semantic.versions()) {
-                StampEntity<?> stamp = entities.getStampFast(version.stampNid());
+                StampEntity<?> stamp = stampOrReport(entities, semantic, version.stampNid());
+                if (stamp == null) {
+                    continue;
+                }
                 long time = stamp.time();
                 initiated = Math.min(initiated, time);
                 if (latest == null || time > latestTime) {
@@ -254,7 +291,10 @@ final class TransactionRecords {
         }
         long initiated = Long.MAX_VALUE;
         for (SemanticVersionRecord version : record.versions()) {
-            initiated = Math.min(initiated, version.stamp().time());
+            StampEntity<?> stamp = stampOrReport(EntityService.get(), record, version.stampNid());
+            if (stamp != null) {
+                initiated = Math.min(initiated, stamp.time());
+            }
         }
         return initiated;
     }
@@ -274,9 +314,12 @@ final class TransactionRecords {
             return false;
         }
         SemanticVersionRecord latest = null;
+        long latestTime = Long.MIN_VALUE;
         for (SemanticVersionRecord version : record.versions()) {
-            if (latest == null || version.stamp().time() > latest.stamp().time()) {
+            StampEntity<?> stamp = stampOrReport(EntityService.get(), record, version.stampNid());
+            if (stamp != null && (latest == null || stamp.time() > latestTime)) {
                 latest = version;
+                latestTime = stamp.time();
             }
         }
         return latest != null && ((EntityFacade) latest.fieldValues().get(STATE)).nid() != KernelConcept.TRANSACTION_OPEN.nid();

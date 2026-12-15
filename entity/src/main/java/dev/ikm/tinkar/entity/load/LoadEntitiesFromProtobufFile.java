@@ -605,6 +605,7 @@ public class LoadEntitiesFromProtobufFile extends TrackingCallable<EntityCountSu
                 updateProgress(Math.min(tableBytes, (long) ((double) registered / componentCount * tableBytes)), total);
             });
             long[] nids = registration.nids();
+            refuseMissingStamps(zip, nids);
             ComponentTable.addReferencedUuids(registration, importFile.getName());
             identifierCount.set(registration.count());
             usedIdentityIndex = true;
@@ -677,6 +678,38 @@ public class LoadEntitiesFromProtobufFile extends TrackingCallable<EntityCountSu
             throw e;
         }
         return summarize();
+    }
+
+    /**
+     * Refuses the file, before any of its records is written, when it names a STAMP it does not
+     * carry and the store does not hold. Its versions under that STAMP would enter the store with
+     * no STAMP to read, and a store whose versions name a missing STAMP does not start. A file
+     * whose STAMP another file carries loads once that file has: a change-set load tries a refused
+     * file again after the rest.
+     *
+     * <p>The store's record of the STAMP is asked, not its nid: registering a table mints a nid
+     * for each component in it before any record is written, so a file refused for another reason
+     * leaves nids for STAMPs it never wrote.
+     *
+     * @param zip  the change set
+     * @param nids the nid of each component of its table, by sequence
+     * @throws IllegalStateException naming the STAMPs, when one is missing
+     */
+    private void refuseMissingStamps(ZipFile zip, long[] nids) throws IOException {
+        long stampPatternNid = PrimitiveData.nid(EntityBinding.Stamp.pattern().publicId());
+        List<String> missing = new ArrayList<>();
+        ComponentTable.forEach(zip, component -> {
+            if (component.referencedOnly() && component.patternSequence() > 0
+                    && component.patternSequence() < nids.length && nids[component.patternSequence()] == stampPatternNid
+                    && EntityService.get().getStampFast(nids[component.sequence()]) == null) {
+                missing.add(component.uuids()[0].toString());
+            }
+        });
+        if (!missing.isEmpty()) {
+            throw new IllegalStateException("This change set names STAMP " + missing.getFirst()
+                    + (missing.size() > 1 ? String.format(" (and %,d more)", missing.size() - 1) : "")
+                    + ", which it does not carry and the store does not hold");
+        }
     }
 
     /** One record entry, inflated and parsed on the calling thread, its references resolved through the registration. */
