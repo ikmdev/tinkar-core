@@ -43,6 +43,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.StructuredTaskScope;
@@ -293,8 +294,37 @@ public class InferredResultsWriter {
 		}
 		return changedConcepts;
 	}
+	/**
+	 * Writes the results of every concept the reasoner classified, and retires or empties those of
+	 * every concept it did not.
+	 *
+	 * @return what was written
+	 */
 	public ClassifierResults write() {
-		ImmutableLongList conceptsToUpdate = rs.getReasonerConceptSet();
+		return write(null, Set.of());
+	}
+
+	/**
+	 * Writes the results of the given concepts only, each as {@link #write()} would (KEC,
+	 * 2026-12-14; IKE-Network/ike-issues#1478). This writes what {@link #write()} would when the
+	 * view reads, for every other concept, the results the reasoner has for it: when they are those
+	 * of the last write, and neither the reasoner's results nor what the view reads for them has
+	 * changed since.
+	 *
+	 * @param concepts                the concepts whose results can differ from what the view reads
+	 * @param equivalentSetsElsewhere the classes of equivalent concepts with no member among them, as
+	 *                                the last write found them; reported with those found here
+	 * @return what was written
+	 */
+	public ClassifierResults write(LongSet concepts, Set<ImmutableLongList> equivalentSetsElsewhere) {
+		ImmutableLongList classifiedConcepts = rs.getReasonerConceptSet();
+		MutableLongSet classified = classifiedConcepts.toSet();
+		ImmutableLongList conceptsToUpdate = classifiedConcepts;
+		if (concepts != null) {
+			conceptsToUpdate = concepts.select(classified::contains).toSortedList().toImmutable();
+			LOG.info("Writing the results of {} of {} concepts, those that can differ from what the view reads",
+					String.format("%,d", concepts.size()), String.format("%,d", classifiedConcepts.size()));
+		}
 		LOG.info("Reasoner concept set size: {}", conceptsToUpdate.size());
 		MutableLongList conceptsWithInferredChanges = LongLists.mutable.withInitialCapacity(conceptsToUpdate.size());
 		MutableLongList conceptsWithNavigationChanges = LongLists.mutable.withInitialCapacity(conceptsToUpdate.size());
@@ -332,6 +362,7 @@ public class InferredResultsWriter {
 						KernelPattern.INFERRED_EQUIVALENCE_PATTERN);
 			}
 			equivalentSets = new ConcurrentHashSet<>();
+			equivalentSets.addAll(equivalentSetsElsewhere);
 			axiomDataNotFoundCounter = new AtomicInteger();
 			emptyParentCount = new AtomicInteger();
 			emptyChildCount = new AtomicInteger();
@@ -524,7 +555,7 @@ public class InferredResultsWriter {
 			} catch (InterruptedException e) {
 				throw new RuntimeException(e);
 			}
-			retireResultsOfUnclassified(conceptsToUpdate, conceptsWithInferredChanges, conceptsWithNavigationChanges);
+			retireResultsOfUnclassified(classified, concepts, conceptsWithInferredChanges, conceptsWithNavigationChanges);
 			updateTransaction.commit();
 
 		} catch (RuntimeException | Error failure) {
@@ -717,13 +748,15 @@ public class InferredResultsWriter {
 	 * <p>A retired concept that an active definition still names is one the reasoner has, with the
 	 * definition it last had, so its results stay. A second run finds nothing to retire: a retired
 	 * definition is not active, and emptied sets are empty.
+	 *
+	 * @param classified the concepts the reasoner classified
+	 * @param only       the concepts to look at, or null for every concept with a result
 	 */
-	private void retireResultsOfUnclassified(ImmutableLongList classifiedConcepts,
+	private void retireResultsOfUnclassified(LongSet classified, LongSet only,
 			MutableLongList conceptsWithInferredChanges, MutableLongList conceptsWithNavigationChanges) {
-		MutableLongSet classified = classifiedConcepts.toSet();
 		ViewCalculator view = rs.getViewCalculator();
 
-		List<SemanticEntityVersion> staleDefinitions = unclassifiedWithResult(view, classified,
+		List<SemanticEntityVersion> staleDefinitions = unclassifiedWithResult(view, classified, only,
 				inferredPattern.nid(), _ -> true);
 		if (!staleDefinitions.isEmpty()) {
 			long retireStampNid = updateTransaction.getStamp(State.INACTIVE, resultTime,
@@ -743,7 +776,7 @@ public class InferredResultsWriter {
 			}
 		}
 
-		List<SemanticEntityVersion> staleNavigation = unclassifiedWithResult(view, classified,
+		List<SemanticEntityVersion> staleNavigation = unclassifiedWithResult(view, classified, only,
 				inferredNavigationPattern.nid(), fields -> !((LongIdSet) fields.get(0)).isEmpty()
 						|| !((LongIdSet) fields.get(1)).isEmpty());
 		ImmutableList<Object> noChildrenNoParents = Lists.immutable.of(LongIds.set.empty(), LongIds.set.empty());
@@ -762,7 +795,7 @@ public class InferredResultsWriter {
 
 		int equivalencesEmptied = 0;
 		if (inferredEquivalencePattern != null) {
-			List<SemanticEntityVersion> staleEquivalences = unclassifiedWithResult(view, classified,
+			List<SemanticEntityVersion> staleEquivalences = unclassifiedWithResult(view, classified, only,
 					inferredEquivalencePattern.nid(), fields -> !((LongIdSet) fields.get(0)).isEmpty());
 			ImmutableList<Object> noEquivalents = Lists.immutable.of(LongIds.set.empty());
 			for (SemanticEntityVersion stale : staleEquivalences) {
@@ -787,17 +820,33 @@ public class InferredResultsWriter {
 	/**
 	 * The versions the view reads, of the pattern's semantics, that are active, belong to a
 	 * concept the reasoner did not classify, and still have something to take away; in semantic
-	 * order, so two runs write them in the same order.
+	 * order, so two runs write them in the same order. With {@code only}, the semantics of those
+	 * concepts alone are read.
 	 */
 	private static List<SemanticEntityVersion> unclassifiedWithResult(ViewCalculator view, LongSet classified,
-			long patternNid, Predicate<ImmutableList<Object>> hasResult) {
+			LongSet only, long patternNid, Predicate<ImmutableList<Object>> hasResult) {
 		List<SemanticEntityVersion> found = Collections.synchronizedList(new ArrayList<>());
-		view.forEachSemanticVersionOfPatternParallel(patternNid, (version, _) -> {
-			if (version.active() && !classified.contains(version.referencedComponentNid())
-					&& hasResult.test(version.fieldValues())) {
-				found.add(version);
-			}
-		});
+		Predicate<SemanticEntityVersion> stale = version -> version.active()
+				&& !classified.contains(version.referencedComponentNid()) && hasResult.test(version.fieldValues());
+		if (only == null) {
+			view.forEachSemanticVersionOfPatternParallel(patternNid, (version, _) -> {
+				if (stale.test(version)) {
+					found.add(version);
+				}
+			});
+		} else {
+			only.forEach(conceptNid -> {
+				if (classified.contains(conceptNid)) {
+					return;
+				}
+				EntityService.get().semanticsForComponentOfPattern(conceptNid, patternNid).forEach(semantic -> {
+					Latest<SemanticEntityVersion> latest = view.latest(semantic);
+					if (latest.isPresent() && stale.test(latest.get())) {
+						found.add(latest.get());
+					}
+				});
+			});
+		}
 		List<SemanticEntityVersion> ordered = new ArrayList<>(found);
 		ordered.sort(Comparator.comparingLong(SemanticEntityVersion::nid));
 		return ordered;

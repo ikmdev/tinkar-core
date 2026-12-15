@@ -19,6 +19,7 @@ import java.util.List;
 
 import org.eclipse.collections.api.list.primitive.ImmutableLongList;
 import org.eclipse.collections.api.set.primitive.ImmutableLongSet;
+import org.eclipse.collections.api.set.primitive.LongSet;
 
 import dev.ikm.tinkar.common.service.TrackingCallable;
 import dev.ikm.tinkar.coordinate.view.calculator.ViewCalculator;
@@ -92,6 +93,25 @@ public interface ReasonerService {
 	}
 
 	ClassifierResults writeInferredResults(TrackingCallable<?> progressUpdater);
+
+	/**
+	 * Writes the results, as {@link #writeInferredResults(TrackingCallable)} does, given which
+	 * concepts' inferred results something other than this reasoner may have written since its
+	 * last write. A reasoner that knows which of its results changed since then can compare only
+	 * those concepts, these, and the ones its last write left as they were: every other concept's
+	 * results are then what the view reads (KEC, 2026-12-14; IKE-Network/ike-issues#1478). This one
+	 * writes them all.
+	 *
+	 * @param progressUpdater  where the writing reports its progress
+	 * @param writtenElsewhere the concepts whose inferred definitions, parents and children or
+	 *                         equivalents the view may now read from a write other than this
+	 *                         reasoner's: written since its last write, or, when the view has moved
+	 *                         to a later time, between that write's time and the view's
+	 * @return what was written
+	 */
+	default ClassifierResults writeInferredResults(TrackingCallable<?> progressUpdater, LongSet writtenElsewhere) {
+		return writeInferredResults(progressUpdater);
+	}
 	default ClassifierResults writeInferredResults() {
 		return writeInferredResults(new TrackingCallable<Object>() {
 			@Override

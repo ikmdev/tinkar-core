@@ -16,6 +16,7 @@
 package dev.ikm.tinkar.reasoner.elksnomed;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.concurrent.CancellationException;
 import java.util.List;
 import java.util.Set;
@@ -24,6 +25,10 @@ import dev.ikm.tinkar.common.service.TrackingCallable;
 import org.eclipse.collections.api.factory.primitive.LongObjectMaps;
 import org.eclipse.collections.api.factory.primitive.LongSets;
 import org.eclipse.collections.api.list.primitive.ImmutableLongList;
+import org.eclipse.collections.api.list.primitive.MutableLongList;
+import org.eclipse.collections.api.set.ImmutableSet;
+import org.eclipse.collections.api.set.primitive.LongSet;
+import org.eclipse.collections.api.factory.primitive.LongLists;
 import org.eclipse.collections.api.map.primitive.MutableLongObjectMap;
 import org.eclipse.collections.api.set.primitive.ImmutableLongSet;
 import org.eclipse.collections.api.set.primitive.MutableLongSet;
@@ -38,10 +43,13 @@ import dev.ikm.elk.snomed.SnomedOntologyReasoner;
 import dev.ikm.elk.snomed.model.Concept;
 import dev.ikm.elk.snomed.model.Definition;
 import dev.ikm.tinkar.common.service.PrimitiveData;
+import dev.ikm.tinkar.coordinate.view.ViewCoordinateRecord;
 import dev.ikm.tinkar.coordinate.view.calculator.ViewCalculator;
 import dev.ikm.tinkar.entity.SemanticEntityVersion;
 import dev.ikm.tinkar.entity.graph.adaptor.axiom.LogicalExpression;
 import dev.ikm.tinkar.ext.lang.owl.OwlElToLogicalExpression;
+import dev.ikm.tinkar.reasoner.service.ClassifierResults;
+import dev.ikm.tinkar.reasoner.service.InferredResultsWriter;
 import dev.ikm.tinkar.reasoner.service.ReasonerServiceBase;
 import dev.ikm.tinkar.reasoner.service.UnsupportedReasonerProcessIncremental;
 import dev.ikm.tinkar.terms.KernelConcept;
@@ -71,6 +79,52 @@ public class ElkSnomedReasonerService extends ReasonerServiceBase {
 	 */
 	private volatile SnomedIsa taxonomy;
 
+	/**
+	 * The concepts whose stated definitions incremental updates have changed since the necessary
+	 * normal form was last built, which the next build brings up to date alone
+	 * (IKE-Network/ike-issues#1478). Null when the next build is a full one: before the first, and
+	 * after a new load or a full classification.
+	 */
+	private MutableLongSet editedSinceNormalForm;
+
+	/** The role hierarchy the necessary normal form was built with. */
+	private MutableLongObjectMap<MutableLongSet> normalFormRoleHierarchy;
+
+	/** How many concepts the last build of the necessary normal form generated a normal form for. */
+	private long normalFormsGenerated;
+
+	/**
+	 * The concepts whose results may differ from those the last write left: whose necessary normal
+	 * form was generated again, or whose parents or children changed, since. Null when the next
+	 * write is to compare every concept's results: before the first, and after a new load, a full
+	 * classification, or a full build of the necessary normal form (IKE-Network/ike-issues#1478).
+	 */
+	private MutableLongSet resultsChangedSinceWrite;
+
+	/**
+	 * The builder whose changes {@link #resultsChangedSinceWrite} follows. A subclass that builds
+	 * the necessary normal form its own way makes another, and every write then compares all.
+	 */
+	private NecessaryNormalFormBuilder accountedBuilder;
+
+	/** What the last write left; null when there is none to build on. */
+	private LastWrite lastWrite;
+
+	/** How many concepts' results the last write compared. */
+	private long resultsCompared;
+
+	/**
+	 * What a write left.
+	 *
+	 * @param view           the view it wrote at
+	 * @param equivalentSets the classes of equivalent concepts it found
+	 * @param leftAtMoment   the concepts whose results it left as they were, a form being already
+	 *                       there at the moment, which the view may still read
+	 */
+	private record LastWrite(ViewCoordinateRecord view, ImmutableSet<ImmutableLongList> equivalentSets,
+			LongSet leftAtMoment) {
+	}
+
 	@Override
 	public String getName() {
 		return "Elk Snomed Reasoner";
@@ -87,6 +141,9 @@ public class ElkSnomedReasonerService extends ReasonerServiceBase {
 		this.nnfb = null;
 		resetRoleHierarchy();
 		this.taxonomy = null;
+		this.editedSinceNormalForm = null;
+		this.resultsChangedSinceWrite = null;
+		this.lastWrite = null;
 	}
 
 	@Override
@@ -109,6 +166,8 @@ public class ElkSnomedReasonerService extends ReasonerServiceBase {
 		// which is what the caller reports it as.
 		reasoner = SnomedOntologyReasoner.createUninitialized(ontology);
 		taxonomy = null;
+		editedSinceNormalForm = null;
+		resultsChangedSinceWrite = null;
 	}
 
 	@Override
@@ -116,6 +175,8 @@ public class ElkSnomedReasonerService extends ReasonerServiceBase {
 		LOG.info("Compute inferences");
 		resetRoleHierarchy();
 		taxonomy = null;
+		editedSinceNormalForm = null;
+		resultsChangedSinceWrite = null;
 		try (CancelWatcher ignored = new CancelWatcher(progressTracker, reasoner)) {
 			reasoner.computeInferences();
 		} catch (RuntimeException e) {
@@ -218,17 +279,21 @@ public class ElkSnomedReasonerService extends ReasonerServiceBase {
 	public void processIncremental(List<Long> deletes, List<SemanticEntityVersion> updates, TrackingCallable<?> progressUpdater) {
 		taxonomy = null;
 		for (long delete : deletes) {
+			List<Set<Definition>> before = definitionsOf(data.getConcept(delete));
 			Concept concept = builder.processDelete(delete);
 			if (concept != null) {
 				reasoner.processDelete(concept);
+				noteIfEdited(concept, before);
 			} else {
 				LOG.error("No entity for: " + delete + " " + PrimitiveData.text(delete));
 			}
 		}
 		for (SemanticEntityVersion update : updates) {
+			List<Set<Definition>> before = definitionsOf(data.getConcept(update.referencedComponentNid()));
 			Concept concept = builder.processUpdate(update);
 			ontology.addConcept(concept);
 			reasoner.processUpdate(concept);
+			noteIfEdited(concept, before);
 		}
 		data.initializeReasonerConceptSet();
 		resetRoleHierarchy();
@@ -236,22 +301,186 @@ public class ElkSnomedReasonerService extends ReasonerServiceBase {
 			reasoner.flush();
 		} catch (Exception ex) {
 			LOG.error(ex.getMessage());
+			editedSinceNormalForm = null;
 			throw new UnsupportedReasonerProcessIncremental(ex);
 		}
 	}
 
+	/**
+	 * Notes a concept whose stated definitions the update changed. An update can hand the reasoner
+	 * a definition as it was: Komet's edits include every concept something was written on, and
+	 * writing a child changes its parent. Such a concept's normal form, and those made from it, stay
+	 * as they are.
+	 */
+	private void noteIfEdited(Concept concept, List<Set<Definition>> before) {
+		if (editedSinceNormalForm != null && !definitionsOf(concept).equals(before)) {
+			editedSinceNormalForm.add(concept.getId());
+		}
+	}
+
+	/** A concept's stated definitions and general concept inclusions; null for no concept. */
+	private static List<Set<Definition>> definitionsOf(Concept concept) {
+		if (concept == null) {
+			return null;
+		}
+		return List.of(Set.copyOf(concept.getDefinitions()), Set.copyOf(concept.getGciDefinitions()));
+	}
+
+	/**
+	 * Builds the necessary normal form of every concept. After incremental updates to a model whose
+	 * normal form was built, and with the role hierarchy unchanged, it generates again only the
+	 * normal forms the updates can have changed (KEC, 2026-12-14; IKE-Network/ike-issues#1478):
+	 * see {@link NecessaryNormalFormBuilder#update}. Otherwise it generates them all.
+	 */
 	@Override
 	public void buildNecessaryNormalForm(TrackingCallable<?> progressUpdater) {
 		// Convert Set<Long> to MutableLongSet
 		MutableLongObjectMap<MutableLongSet> superConcepts = reasoner.getSuperConcepts();
 		MutableLongObjectMap<MutableLongSet> superRoleTypes = reasoner.getSuperRoleTypes(false);
 		logMissingReasonerConcepts(superConcepts);
-		
+
+		if (nnfb != null && editedSinceNormalForm != null && superRoleTypes.equals(normalFormRoleHierarchy)) {
+			MutableLongSet generated = nnfb.update(superConcepts, editedSinceNormalForm);
+			if (generated != null) {
+				normalFormsGenerated = generated.size();
+				editedSinceNormalForm = LongSets.mutable.empty();
+				if (resultsChangedSinceWrite != null && accountedBuilder == nnfb) {
+					resultsChangedSinceWrite.addAll(generated);
+					resultsChangedSinceWrite.addAll(nnfb.getTaxonomyChanged());
+				} else {
+					resultsChangedSinceWrite = null;
+				}
+				useTaxonomyOf(nnfb);
+				return;
+			}
+			LOG.info("The necessary normal form cannot be brought up to date with the edits alone; building it in full");
+			superConcepts = reasoner.getSuperConcepts();
+		}
+
 		nnfb = NecessaryNormalFormBuilder.create(ontology, superConcepts, superRoleTypes, 
 			KernelConcept.ROOT_VERTEX.nid(), 
 			(int workDone, int max) -> progressUpdater.updateProgress(workDone, max));
 		nnfb.generate();
+		normalFormsGenerated = nnfb.getConcepts().size();
+		normalFormRoleHierarchy = superRoleTypes;
+		editedSinceNormalForm = LongSets.mutable.empty();
+		resultsChangedSinceWrite = null;
+		accountedBuilder = nnfb;
 		useTaxonomyOf(nnfb);
+	}
+
+	/**
+	 * How many concepts the last build of the necessary normal form generated a normal form for:
+	 * every concept after a full build, fewer when it brought an earlier one up to date.
+	 *
+	 * @return the count
+	 */
+	public long normalFormsGenerated() {
+		return normalFormsGenerated;
+	}
+
+	@Override
+	public ClassifierResults writeInferredResults(TrackingCallable<?> progressUpdater) {
+		return writeInferredResults(progressUpdater, null);
+	}
+
+	/**
+	 * Writes the results. After incremental changes to a model whose results were written at this
+	 * view, or at it at an earlier time, it compares only the concepts whose results can differ
+	 * from what the view reads (KEC, 2026-12-14; IKE-Network/ike-issues#1478): those whose
+	 * necessary normal form was generated again or whose parents or children changed; those whose
+	 * results were written elsewhere; those whose results the last write left at its moment; and
+	 * every concept that was, or is now, equivalent to one of these. Every other concept's results
+	 * are the reasoner's and the last write's, and the view still reads them. Otherwise, and when
+	 * the caller cannot say what was written elsewhere, it compares every concept's.
+	 */
+	@Override
+	public ClassifierResults writeInferredResults(TrackingCallable<?> progressUpdater, LongSet writtenElsewhere) {
+		MutableLongSet concepts = writtenElsewhere == null ? null : resultsThatCanDiffer(writtenElsewhere);
+		LastWrite before = lastWrite;
+		lastWrite = null;
+		resultsChangedSinceWrite = null;
+		InferredResultsWriter writer = new InferredResultsWriter(this, progressUpdater);
+		ClassifierResults results;
+		if (concepts == null) {
+			results = writer.write();
+			resultsCompared = getReasonerConceptSet().size();
+		} else {
+			Set<ImmutableLongList> elsewhere = new HashSet<>();
+			before.equivalentSets().forEach(set -> {
+				if (set.noneSatisfy(concepts::contains)) {
+					elsewhere.add(set);
+				}
+			});
+			results = writer.write(concepts, elsewhere);
+			resultsCompared = concepts.size();
+		}
+		MutableLongSet leftAtMoment = LongSets.mutable.empty();
+		results.getFormsAtMoment().forEach(form -> leftAtMoment.add(form.conceptNid()));
+		lastWrite = new LastWrite(viewCalculator.viewCoordinateRecord(), results.getEquivalentSets(), leftAtMoment);
+		if (nnfb != null && nnfb == accountedBuilder && taxonomy != null && editedSinceNormalForm != null
+				&& editedSinceNormalForm.isEmpty()) {
+			resultsChangedSinceWrite = LongSets.mutable.empty();
+		}
+		return results;
+	}
+
+	/**
+	 * How many concepts' results the last write compared with what the view read: every
+	 * classified concept's, or only those whose results could differ.
+	 *
+	 * @return the count
+	 */
+	public long resultsCompared() {
+		return resultsCompared;
+	}
+
+	/**
+	 * The concepts whose results the next write is to compare, or null for every concept's: when
+	 * the model or its necessary normal form changed in a way not followed, or the view is not the
+	 * last write's at the same or a later time.
+	 */
+	private MutableLongSet resultsThatCanDiffer(LongSet writtenElsewhere) {
+		LastWrite last = lastWrite;
+		if (last == null || resultsChangedSinceWrite == null || nnfb == null || nnfb != accountedBuilder
+				|| taxonomy == null || editedSinceNormalForm == null || editedSinceNormalForm.notEmpty()) {
+			return null;
+		}
+		ViewCoordinateRecord now = viewCalculator.viewCoordinateRecord();
+		long time = now.stampCoordinate().stampPosition().time();
+		if (time < last.view().stampCoordinate().stampPosition().time()
+				|| !last.view().withStampCoordinate(last.view().stampCoordinate().withStampPositionTime(time)).equals(now)) {
+			LOG.info("The view is not the last write's at a later time; comparing every concept's results");
+			return null;
+		}
+		MutableLongSet concepts = LongSets.mutable.withAll(resultsChangedSinceWrite);
+		concepts.addAll(writtenElsewhere);
+		concepts.addAll(last.leftAtMoment());
+		// A concept's equivalents change with its own subsumers or those of an equivalent: with
+		// every class it was in or is now in, the classes of all whose results can differ.
+		MutableLongObjectMap<ImmutableLongList> classBefore = LongObjectMaps.mutable.empty();
+		last.equivalentSets().forEach(set -> set.forEach(nid -> classBefore.put(nid, set)));
+		MutableLongList work = LongLists.mutable.withAll(concepts);
+		while (work.notEmpty()) {
+			long nid = work.removeAtIndex(work.size() - 1);
+			ImmutableLongList was = classBefore.get(nid);
+			if (was != null) {
+				was.forEach(other -> {
+					if (concepts.add(other)) {
+						work.add(other);
+					}
+				});
+			}
+			ImmutableLongSet is = getEquivalent(nid);
+			if (is != null) {
+				is.forEach(other -> {
+					if (concepts.add(other)) {
+						work.add(other);
+					}
+				});
+			}
+		}
+		return concepts;
 	}
 
 	/**
