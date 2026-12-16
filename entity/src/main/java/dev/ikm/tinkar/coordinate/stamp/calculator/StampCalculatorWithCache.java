@@ -501,6 +501,21 @@ public class StampCalculatorWithCache implements StampCalculator {
     }
 
     @Override
+    public void forEachSemanticVersionOfPattern(long patternNid, long[] semanticNids, int from, int to,
+                                                BiConsumer<SemanticEntityVersion, PatternEntityVersion> procedure) {
+        java.util.Objects.checkFromToIndex(from, to, semanticNids.length);
+        Latest<PatternEntityVersion> latestPatternVersion = this.latest(patternNid);
+        latestPatternVersion.ifPresent(patternEntityVersion -> {
+            for (int index = from; index < to; index++) {
+                Latest<SemanticEntityVersion> latestSemanticVersion =
+                        this.latestIfSemanticOfPattern(semanticNids[index], patternNid);
+                latestSemanticVersion.ifPresent(semanticEntityVersion ->
+                        procedure.accept(semanticEntityVersion, patternEntityVersion));
+            }
+        });
+    }
+
+    @Override
     public void forEachSemanticVersionOfPatternParallel(long patternNid, BiConsumer<SemanticEntityVersion, PatternEntityVersion> procedure) {
         // latest() when providing a nid does use the cache. It's ok to get the pattern from the cache, not the individual entities
         Latest<PatternEntityVersion> latestPatternVersion = this.latest(patternNid);

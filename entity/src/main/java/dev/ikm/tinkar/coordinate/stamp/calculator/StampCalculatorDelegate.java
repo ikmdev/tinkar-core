@@ -80,6 +80,12 @@ public interface StampCalculatorDelegate extends StampCalculator {
     }
 
     @Override
+    default void forEachSemanticVersionOfPattern(long patternNid, long[] semanticNids, int from, int to,
+                                                 BiConsumer<SemanticEntityVersion, PatternEntityVersion> procedure) {
+        stampCalculator().forEachSemanticVersionOfPattern(patternNid, semanticNids, from, to, procedure);
+    }
+
+    @Override
     default void forEachSemanticVersionOfPatternParallel(long patternNid, BiConsumer<SemanticEntityVersion, PatternEntityVersion> procedure) {
         stampCalculator().forEachSemanticVersionOfPatternParallel(patternNid, procedure);
     }

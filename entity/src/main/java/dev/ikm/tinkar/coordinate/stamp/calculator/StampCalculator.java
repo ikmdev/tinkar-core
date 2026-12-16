@@ -328,6 +328,26 @@ public interface StampCalculator {
     void forEachSemanticVersionOfPattern(long patternNid, BiConsumer<SemanticEntityVersion, PatternEntityVersion> procedure);
 
     /**
+     * {@link #forEachSemanticVersionOfPattern(long, BiConsumer)} for part of the pattern's
+     * semantics: those whose nids are at the indices {@code from} (inclusive) to {@code to}
+     * (exclusive) of a list, from the calling thread. The same version-iteration contract holds,
+     * including the exclusion of versions stamped in
+     * {@link DefaultsTemplateTerm#DEFAULTS_AND_TEMPLATES_MODULE}; a nid that is not a semantic
+     * of the pattern is passed over. A caller that reads a large pattern on several threads,
+     * such as the subtasks of one structured scope, gives each a part of
+     * {@code EntityService.semanticNidsOfPattern(long)}, so a failure in any part reaches it.
+     *
+     * @param patternNid   the nid of the pattern whose semantics to iterate
+     * @param semanticNids the list of semantic nids
+     * @param from         the index of the first nid to read
+     * @param to           the index after the last nid to read
+     * @param procedure    receives each latest semantic version with the pattern's latest version
+     * @throws IndexOutOfBoundsException if {@code from} and {@code to} are not a range of the list
+     */
+    void forEachSemanticVersionOfPattern(long patternNid, long[] semanticNids, int from, int to,
+                                         BiConsumer<SemanticEntityVersion, PatternEntityVersion> procedure);
+
+    /**
      * Parallel form of {@link #forEachSemanticVersionOfPattern(long, BiConsumer)} — the
      * same version-iteration contract, including the exclusion of versions stamped in
      * {@link DefaultsTemplateTerm#DEFAULTS_AND_TEMPLATES_MODULE}.

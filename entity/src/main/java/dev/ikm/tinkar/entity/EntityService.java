@@ -443,6 +443,22 @@ public interface EntityService extends ChronologyService, Broadcaster<Long> {
     }
 
     /**
+     * The nids of a pattern's semantics, in the store's order, listed without reading the
+     * semantics: the pattern's index. A caller that reads a large pattern on several threads
+     * splits this list among them, each reading its part with
+     * {@code StampCalculator.forEachSemanticVersionOfPattern(long, long[], int, int, BiConsumer)}.
+     *
+     * @param patternNid the pattern
+     * @return the nids its index lists; none for a pattern whose elements are not semantics
+     */
+    default long[] semanticNidsOfPattern(long patternNid) {
+        if (keysNoSemantics(patternNid)) {
+            return new long[0];
+        }
+        return EntityStore.current().semanticNidsOfPattern(patternNid);
+    }
+
+    /**
      * One page of a pattern's semantics, in the store's order. A view that shows a page of a
      * pattern's semantics asks for just that page; a remote store then fetches only it.
      *
