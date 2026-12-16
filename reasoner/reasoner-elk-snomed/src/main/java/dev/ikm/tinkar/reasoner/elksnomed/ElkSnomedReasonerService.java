@@ -352,14 +352,20 @@ public class ElkSnomedReasonerService extends ReasonerServiceBase {
 	 */
 	@Override
 	public void buildNecessaryNormalForm(TrackingCallable<?> progressUpdater) {
-		// Convert Set<Long> to MutableLongSet
-		MutableLongObjectMap<MutableLongSet> superConcepts = reasoner.getSuperConcepts();
 		MutableLongObjectMap<MutableLongSet> superRoleTypes = reasoner.getSuperRoleTypes(false);
-		logMissingReasonerConcepts(superConcepts);
+		// The parents of only the concepts whose parents can have changed since the normal forms
+		// were last built, as ELK's taxonomy named them, or null when that is not known (KEC,
+		// 2026-12-15). Taken at every build, so the next one answers for the changes after it.
+		MutableLongObjectMap<MutableLongSet> changedParents = reasoner.takeSuperConceptsChanged();
 
 		if (nnfb != null && editedSinceNormalForm != null && superRoleTypes.equals(normalFormRoleHierarchy)) {
-			MutableLongSet generated = nnfb.update(superConcepts, editedSinceNormalForm);
+			// The builder keeps every concept's parents; a concept not keyed keeps its own.
+			MutableLongSet generated = nnfb.update(
+					changedParents != null ? changedParents : reasoner.getSuperConcepts(), editedSinceNormalForm);
 			if (generated != null) {
+				if (changedParents != null && Boolean.getBoolean(VERIFY_SUPER_CONCEPTS)) {
+					verifyKeptSuperConcepts(changedParents.size());
+				}
 				normalFormsGenerated = generated.size();
 				editedSinceNormalForm = LongSets.mutable.empty();
 				if (resultsChangedSinceWrite != null && accountedBuilder == nnfb) {
@@ -372,10 +378,11 @@ public class ElkSnomedReasonerService extends ReasonerServiceBase {
 				return;
 			}
 			LOG.info("The necessary normal form cannot be brought up to date with the edits alone; building it in full");
-			superConcepts = reasoner.getSuperConcepts();
 		}
 
-		nnfb = NecessaryNormalFormBuilder.create(ontology, superConcepts, superRoleTypes, 
+		MutableLongObjectMap<MutableLongSet> superConcepts = reasoner.getSuperConcepts();
+		logMissingReasonerConcepts(superConcepts);
+		nnfb = NecessaryNormalFormBuilder.create(ontology, superConcepts, superRoleTypes,
 			KernelConcept.ROOT_VERTEX.nid(), 
 			(int workDone, int max) -> progressUpdater.updateProgress(workDone, max));
 		nnfb.generate();
@@ -507,6 +514,45 @@ public class ElkSnomedReasonerService extends ReasonerServiceBase {
 	 */
 	protected void useTaxonomyOf(NecessaryNormalFormBuilder builder) {
 		taxonomy = builder.getIsa();
+	}
+
+	/**
+	 * The system property that has every normal form update from the changed parents alone check
+	 * the parents the builder keeps against every concept's, as the reasoner gives them, and fail
+	 * on any difference: {@code -Dike.reasoner.verifySuperConcepts=true}. For proving the change of
+	 * 2026-12-15 on real content; it costs a whole pass at every update.
+	 */
+	public static final String VERIFY_SUPER_CONCEPTS = "ike.reasoner.verifySuperConcepts";
+
+	/**
+	 * Checks the parents the normal form builder keeps against every concept's direct super
+	 * concepts, placed as the builder places them (under the root when they have none).
+	 *
+	 * @param asked the concepts whose parents were asked for at this update
+	 * @throws IllegalStateException when any concept's differ
+	 */
+	private void verifyKeptSuperConcepts(int asked) {
+		long root = KernelConcept.ROOT_VERTEX.nid();
+		SnomedIsa isa = nnfb.getIsa();
+		MutableLongObjectMap<MutableLongSet> all = reasoner.getSuperConcepts();
+		int[] differ = { 0 };
+		StringBuilder sample = new StringBuilder();
+		all.forEachKeyValue((id, parents) -> {
+			if (id != root && parents.isEmpty())
+				parents.add(root);
+			ImmutableLongSet kept = isa.getParents(id);
+			if (!kept.equals(parents)) {
+				if (differ[0]++ < 10)
+					sample.append(sample.isEmpty() ? "" : "; ").append(PrimitiveData.text(id)).append(": kept ")
+							.append(kept).append(", reasoner ").append(parents);
+			}
+		});
+		if (differ[0] > 0)
+			throw new IllegalStateException("The kept parents of " + differ[0] + " of " + all.size()
+					+ " concepts differ from the reasoner's: " + sample);
+		// A warning so that it shows in a build's log, where only warnings are printed; only with the switch.
+		LOG.warn("{}: the kept parents of all {} concepts are the reasoner's ({} asked for at this update)",
+				VERIFY_SUPER_CONCEPTS, all.size(), asked);
 	}
 
 	private void logMissingReasonerConcepts(MutableLongObjectMap<MutableLongSet> superConcepts) {
