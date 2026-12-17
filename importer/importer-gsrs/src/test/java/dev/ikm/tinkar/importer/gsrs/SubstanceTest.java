@@ -17,6 +17,7 @@ package dev.ikm.tinkar.importer.gsrs;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.ikm.tinkar.common.id.PublicIds;
 import dev.ikm.tinkar.common.util.uuid.UuidT5Generator;
 import dev.ikm.tinkar.importer.ImportException;
 import dev.ikm.tinkar.importer.gsrs.GsrsTerms.KnownSource;
@@ -319,6 +320,70 @@ class SubstanceTest {
         }
         assertEquals(SharedPattern.CHEMICAL_STRUCTURE.uuid(namespace),
                 UuidT5Generator.get(namespace, "shared|chemical structure"));
+    }
+
+    @Test
+    void readsRelationshipsAsTheRecordStatesThem() throws Exception {
+        String parent = "7a1e5c6e-1f0b-4c55-9d1e-3f7b2a9c0d11";
+        Substance salt = Substance.of(record("""
+                {"uuid":"%s","definitionType":"PRIMARY","substanceClass":"chemical","relationships":[
+                  {"uuid":"00000000-0000-4000-8000-0000000000a1","type":"PARENT->SALT/SOLVATE",
+                   "relatedSubstance":{"refuuid":"%s","refPname":"EXAMPLE ACID"},"amount":{"uuid":"x"}},
+                  {"uuid":"00000000-0000-4000-8000-0000000000a2","type":"ACTIVE MOIETY",
+                   "relatedSubstance":{"refuuid":"%s"},"deprecated":true},
+                  {"uuid":"00000000-0000-4000-8000-0000000000a3","type":"SUBSTANCE->SUB_ALTERNATE",
+                   "relatedSubstance":{"refuuid":"%s"}}]}
+                """.formatted(UUID_TEXT, parent, parent, parent)));
+        assertEquals(3, salt.relationships().size());
+        Substance.Relationship toParent = salt.relationships().get(0);
+        assertEquals(UUID.fromString("00000000-0000-4000-8000-0000000000a1"), toParent.uuid());
+        assertEquals("PARENT->SALT/SOLVATE", toParent.type(), "the parent's role first, this salt's second");
+        assertEquals(UUID.fromString(parent), toParent.related());
+        assertEquals(Optional.empty(), toParent.leftOut());
+        assertEquals(Optional.of("deprecated"), salt.relationships().get(1).leftOut());
+        assertEquals(Optional.of("to an alternative definition"), salt.relationships().get(2).leftOut());
+    }
+
+    @Test
+    void readsNoRelationshipsWhenTheRecordHasNone() throws Exception {
+        Substance substance = Substance.of(record("""
+                {"uuid":"%s","definitionType":"PRIMARY","substanceClass":"protein"}
+                """.formatted(UUID_TEXT)));
+        assertEquals(List.of(), substance.relationships());
+    }
+
+    @Test
+    void refusesAnIncompleteRelationship() {
+        String complete = "\"uuid\":\"00000000-0000-4000-8000-0000000000a1\",\"type\":\"ACTIVE MOIETY\","
+                + "\"relatedSubstance\":{\"refuuid\":\"" + UUID_TEXT + "\"}";
+        for (String relationship : List.of(
+                complete.replace("\"uuid\":\"00000000-0000-4000-8000-0000000000a1\",", ""),
+                complete.replace("\"type\":\"ACTIVE MOIETY\",", ""),
+                complete.replace(",\"relatedSubstance\":{\"refuuid\":\"" + UUID_TEXT + "\"}", ""),
+                complete.replace("\"refuuid\":\"" + UUID_TEXT + "\"", "\"refPname\":\"NO UUID\""),
+                complete.replace(UUID_TEXT, "not-a-uuid"))) {
+            assertThrows(ImportException.class, () -> Substance.of(record("""
+                    {"uuid":"%s","definitionType":"PRIMARY","substanceClass":"chemical","relationships":[{%s}]}
+                    """.formatted(UUID_TEXT, relationship))), relationship);
+        }
+    }
+
+    @Test
+    void mintsAConceptPerRelationshipTypeUnderSubstanceRelationshipType() {
+        UUID namespace = UUID.fromString(GsrsTerms.DEFAULT_NAMESPACE);
+        assertEquals(UuidT5Generator.get(namespace, "relationship type|ACTIVE MOIETY"),
+                GsrsTerms.relationshipTypeUuid(namespace, "ACTIVE MOIETY"));
+        assertFalse(GsrsTerms.relationshipTypeUuid(namespace, "PARENT->SALT/SOLVATE")
+                .equals(GsrsTerms.relationshipTypeUuid(namespace, "SALT/SOLVATE->PARENT")), "each direction its own type");
+        assertFalse(GsrsTerms.relationshipTypeUuid(namespace, "RXCUI").equals(GsrsTerms.codeSystemUuid(namespace, "RXCUI")));
+        assertEquals(PublicIds.of(Shared.ROOT.uuid(namespace)),
+                Shared.RELATIONSHIP_TYPE.parent(namespace));
+        for (Shared shared : List.of(Shared.RELATING_SUBSTANCE, Shared.SUBSTANCE_CONNECTION, Shared.RELATIONSHIP_KIND,
+                Shared.RELATED_SUBSTANCE, Shared.RELATIONSHIP_TARGET)) {
+            assertEquals(GsrsTerms.MODEL_CONCEPT.publicId(), shared.parent(namespace), shared.name());
+        }
+        assertEquals(SharedPattern.SUBSTANCE_RELATIONSHIP.uuid(namespace),
+                UuidT5Generator.get(namespace, "shared|substance relationship"));
     }
 
     @Test

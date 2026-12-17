@@ -34,10 +34,13 @@ import org.eclipse.collections.api.factory.Lists;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 
@@ -48,8 +51,9 @@ import java.util.UUID;
  * the starter set's Module, its author under User, its root under the root vertex, Substance under
  * the root, a concept per substance class under Substance, and the UNII and GSRS UUID identifier
  * and GSRS code name identifier sources under Identifier Source, and the meanings and purposes of
- * the chemical structure pattern under Model concept; then that pattern. Each is named by a fully
- * qualified and a regular name. An identifier source per GSRS code system is written, the same way, before
+ * its patterns under Model concept (but Substance relationship type, under the root); then its
+ * patterns, chemical structure and substance relationship. Each is named by a fully qualified and a
+ * regular name. An identifier source per GSRS code system is written, the same way, before
  * the first code in it; a code system another knowledge base already has a source for (a
  * {@link KnownSource}, such as RxNorm's RxCUI) is written under that source instead.
  *
@@ -64,7 +68,14 @@ import java.util.UUID;
  * name. A code whose type says something other than that it identifies the substance is
  * {@linkplain Substance#codesLeftOut() counted and left out}. A chemical's
  * {@linkplain Substance.Structure structure} is written as one {@link SharedPattern#CHEMICAL_STRUCTURE}
- * semantic about it. Its moieties and relationships are not written yet.
+ * semantic about it. Its moieties are not written yet.
+ *
+ * <p>After every substance: each substance's {@linkplain Substance.Relationship relationships}, as
+ * its record states them, one {@link SharedPattern#SUBSTANCE_RELATIONSHIP} semantic each, its type
+ * a concept under Substance relationship type written before the type's first relationship. A
+ * relationship is written only when the substance it reaches was written, so none refers to a
+ * substance the import does not have; the rest, and those {@linkplain Substance.Relationship#leftOut()
+ * left out}, are counted.
  *
  * <p>Every version is written under one stamp: the release date at noon UTC, GSRS's author and
  * module, the import's path.
@@ -82,6 +93,16 @@ final class SubstanceWriter {
     private final Map<String, Long> codesLeftOut = new TreeMap<>();
     private final PatternFacade chemicalStructure;
     private long structures;
+    private final PatternFacade substanceRelationship;
+    private final Map<String, ConceptFacade> relationshipTypes = new HashMap<>();
+    private final Set<UUID> substancesWritten = new HashSet<>();
+    private final List<PendingRelationship> pendingRelationships = new ArrayList<>();
+    private final Map<String, Long> relationshipsLeftOut = new TreeMap<>();
+    private long relationships;
+
+    /** A relationship held until every substance is written: the substance stating it, and it. */
+    private record PendingRelationship(UUID substanceUuid, long substanceNid, Substance.Relationship relationship) {
+    }
     private long codeNameIdentifiers;
     private long codeNameRepeats;
     private long substances;
@@ -106,6 +127,7 @@ final class SubstanceWriter {
         this.namespace = namespace;
         this.stamp = new ActiveStamp(releaseTime, Shared.AUTHOR.concept(namespace), Shared.MODULE.concept(namespace), path);
         this.chemicalStructure = SharedPattern.CHEMICAL_STRUCTURE.pattern(namespace);
+        this.substanceRelationship = SharedPattern.SUBSTANCE_RELATIONSHIP.pattern(namespace);
     }
 
     /**
@@ -132,11 +154,14 @@ final class SubstanceWriter {
         details.put("code names written as identifiers", codeNameIdentifiers);
         details.put("code names left out as repeats", codeNameRepeats);
         details.put("chemical structures", structures);
+        details.put("relationship types", (long) relationshipTypes.size());
+        details.put("relationships", relationships);
+        relationshipsLeftOut.forEach((reason, count) -> details.put("relationships left out: " + reason, count));
         return details;
     }
 
     /**
-     * Writes the importer's own concepts and then its pattern, once.
+     * Writes the importer's own concepts and then its patterns, once.
      */
     void shared() {
         if (sharedWritten) {
@@ -160,6 +185,13 @@ final class SubstanceWriter {
                         field(Shared.OPTICAL_ACTIVITY, Shared.LIGHT_ROTATION, KernelConcept.STRING)));
         describe(patternNid, patternUuid, SharedPattern.CHEMICAL_STRUCTURE.fullyQualifiedName(),
                 SharedPattern.CHEMICAL_STRUCTURE.regularName());
+        UUID relationshipUuid = SharedPattern.SUBSTANCE_RELATIONSHIP.uuid(namespace);
+        long relationshipNid = writer.pattern(stamp, PublicIds.of(relationshipUuid),
+                Shared.RELATING_SUBSTANCE.concept(namespace), Shared.SUBSTANCE_CONNECTION.concept(namespace), List.of(
+                        field(Shared.RELATIONSHIP_TYPE, Shared.RELATIONSHIP_KIND, KernelConcept.COMPONENT_FIELD),
+                        field(Shared.RELATED_SUBSTANCE, Shared.RELATIONSHIP_TARGET, KernelConcept.COMPONENT_FIELD)));
+        describe(relationshipNid, relationshipUuid, SharedPattern.SUBSTANCE_RELATIONSHIP.fullyQualifiedName(),
+                SharedPattern.SUBSTANCE_RELATIONSHIP.regularName());
     }
 
     private FieldDefinition field(Shared meaning, Shared purpose, ConceptFacade dataType) {
@@ -222,6 +254,12 @@ final class SubstanceWriter {
                             structure.molecularWeight(), structure.stereochemistry(), structure.opticalActivity()));
             structures++;
         });
+        for (Substance.Relationship relationship : substance.relationships()) {
+            relationship.leftOut().ifPresentOrElse(
+                    reason -> relationshipsLeftOut.merge(reason, 1L, Long::sum),
+                    () -> pendingRelationships.add(new PendingRelationship(uuid, nid, relationship)));
+        }
+        substancesWritten.add(substance.uuid());
         writer.statedParent(stamp, PublicIds.of(uuid), PublicIds.of(substanceClass.uuid(namespace)));
         byClass.merge(substance.substanceClass(), 1L, Long::sum);
         if (!substance.named()) {
@@ -230,6 +268,41 @@ final class SubstanceWriter {
         if (++substances % 10_000 == 0) {
             LOG.info("substances: {}", substances);
         }
+    }
+
+    /**
+     * Writes the relationships held since each substance was written: each one whose related
+     * substance was written too; the rest are counted. Call once, after every substance.
+     */
+    void relationships() {
+        for (PendingRelationship pending : pendingRelationships) {
+            Substance.Relationship relationship = pending.relationship();
+            if (!substancesWritten.contains(relationship.related())) {
+                relationshipsLeftOut.merge("related substance not written", 1L, Long::sum);
+                continue;
+            }
+            UUID relatedUuid = GsrsTerms.substanceUuid(namespace, relationship.related());
+            writer.semantic(stamp, PublicIds.of(UuidT5Generator.get(pending.substanceUuid(),
+                            "relationship|" + relationship.uuid())), substanceRelationship, pending.substanceNid(),
+                    Lists.immutable.of(relationshipType(relationship.type()),
+                            EntityProxy.Concept.make(PublicIds.of(relatedUuid))));
+            relationships++;
+        }
+        pendingRelationships.clear();
+    }
+
+    /**
+     * A relationship type's concept, written before its first relationship, under Substance
+     * relationship type.
+     */
+    private ConceptFacade relationshipType(String type) {
+        return relationshipTypes.computeIfAbsent(type, name -> {
+            UUID uuid = GsrsTerms.relationshipTypeUuid(namespace, name);
+            long nid = writer.concept(stamp, PublicIds.of(uuid));
+            describe(nid, uuid, name + " (GSRS relationship type)", name);
+            writer.statedParent(stamp, PublicIds.of(uuid), PublicIds.of(Shared.RELATIONSHIP_TYPE.uuid(namespace)));
+            return EntityProxy.Concept.make(name + " (GSRS relationship type)", PublicIds.of(uuid));
+        });
     }
 
     /**
