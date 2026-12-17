@@ -29,14 +29,15 @@ import java.util.UUID;
 /**
  * The identities the GSRS importer mints, and the starter-set concepts it states them under.
  * Every identity is a type 5 UUID: the importer's own concepts (its module, author, roots, the
- * substance classes, its identifier sources, and the concepts and pattern of a chemical structure)
- * and its patterns from the namespace and a {@code shared|} key, an
- * identifier source per GSRS code system from the namespace and the system's name (unless another
- * knowledge base already defines it: a {@link KnownSource}, which keeps its identity), a substance
- * from the namespace and the UUID GSRS gives it, and each of a substance's semantics from the
- * substance's UUID and a word naming the semantic (with the UUID GSRS gives a name or code). So a second import of the same origin
- * writes nothing new, and two releases agree on every substance they share: GSRS keeps a
- * substance's UUID from release to release.
+ * substance classes, its identifier sources, and the concepts of its patterns) and its patterns
+ * from the namespace and a {@code shared|} key; an identifier source per GSRS code system from the
+ * namespace and the system's name (unless another knowledge base already defines it: a
+ * {@link KnownSource}, which keeps its identity); a relationship type's concept from the namespace
+ * and the type's name; a substance from the namespace and the UUID GSRS gives it; and each of a
+ * substance's semantics from the substance's UUID and a word naming the semantic (with the UUID
+ * GSRS gives a name, code or relationship). So a second import of the same origin writes nothing
+ * new, and two releases agree on every substance they share: GSRS keeps a substance's UUID from
+ * release to release.
  */
 public final class GsrsTerms {
 
@@ -122,7 +123,24 @@ public final class GsrsTerms {
         /** What a chemical structure's sixth field is: the optical activity, as GSRS names it. */
         OPTICAL_ACTIVITY("optical activity", "Optical activity (GSRS)", "Optical activity"),
         /** Why the optical activity is recorded: to say which way the substance rotates polarized light. */
-        LIGHT_ROTATION("light rotation", "Rotation of polarized light (GSRS)", "Rotation of polarized light");
+        LIGHT_ROTATION("light rotation", "Rotation of polarized light (GSRS)", "Rotation of polarized light"),
+        /** What a substance relationship semantic's referenced component is: the substance whose record states it. */
+        RELATING_SUBSTANCE("relating substance", "Substance stating a relationship (GSRS)",
+                "Substance stating a relationship"),
+        /** Why a substance relationship semantic exists: to connect one substance to another. */
+        SUBSTANCE_CONNECTION("substance connection", "Connection between substances (GSRS)",
+                "Connection between substances"),
+        /**
+         * What a substance relationship's first field is: its type. Every type GSRS names is a
+         * concept under this one.
+         */
+        RELATIONSHIP_TYPE("relationship type", "Substance relationship type (GSRS)", "Substance relationship type"),
+        /** Why the type is recorded: to say how the two substances are related. */
+        RELATIONSHIP_KIND("relationship kind", "Kind of relationship (GSRS)", "Kind of relationship"),
+        /** What a substance relationship's second field is: the substance related. */
+        RELATED_SUBSTANCE("related substance", "Related substance (GSRS)", "Related substance"),
+        /** Why the related substance is recorded: to say which substance the relationship reaches. */
+        RELATIONSHIP_TARGET("relationship target", "Relationship target (GSRS)", "Relationship target");
 
         private final String key;
         private final String fullyQualifiedName;
@@ -187,9 +205,11 @@ public final class GsrsTerms {
                 case CHEMICAL, PROTEIN, NUCLEIC_ACID, POLYMER, MIXTURE, STRUCTURALLY_DIVERSE, SPECIFIED_SUBSTANCE_G1,
                      CONCEPT -> PublicIds.of(SUBSTANCE.uuid(namespace));
                 case UNII, GSRS_UUID, CODE_NAME -> KernelConcept.IDENTIFIER_SOURCE.publicId();
+                case RELATIONSHIP_TYPE -> PublicIds.of(ROOT.uuid(namespace));
                 case STRUCTURED_SUBSTANCE, STRUCTURAL_DEFINITION, SMILES, ATOM_CONNECTIVITY, MOLECULAR_FORMULA,
                      ELEMENTAL_COMPOSITION, NET_CHARGE, IONIC_STATE, MOLECULAR_WEIGHT, MOLECULAR_MASS, STEREOCHEMISTRY,
-                     SPATIAL_ARRANGEMENT, OPTICAL_ACTIVITY, LIGHT_ROTATION -> MODEL_CONCEPT.publicId();
+                     SPATIAL_ARRANGEMENT, OPTICAL_ACTIVITY, LIGHT_ROTATION, RELATING_SUBSTANCE, SUBSTANCE_CONNECTION,
+                     RELATIONSHIP_KIND, RELATED_SUBSTANCE, RELATIONSHIP_TARGET -> MODEL_CONCEPT.publicId();
             };
         }
 
@@ -226,7 +246,17 @@ public final class GsrsTerms {
          * it), the stereochemistry (string) and the optical activity (string), each as GSRS writes
          * it. One semantic per chemical, about the substance.
          */
-        CHEMICAL_STRUCTURE("chemical structure", "Chemical structure (GSRS)", "Chemical structure");
+        CHEMICAL_STRUCTURE("chemical structure", "Chemical structure (GSRS)", "Chemical structure"),
+        /**
+         * One of a substance's relationships to another, as the substance's record states it: the
+         * type (a component: the {@linkplain #relationshipTypeUuid type's concept}, under
+         * {@link Shared#RELATIONSHIP_TYPE}) and the related substance (a component). GSRS names the
+         * type from the related substance to this one: {@code X->Y} says the related substance is
+         * the X and the referenced substance the Y. One semantic per relationship, about the
+         * substance whose record states it; GSRS states most relationships from both ends, each
+         * written as stated.
+         */
+        SUBSTANCE_RELATIONSHIP("substance relationship", "Substance relationship (GSRS)", "Substance relationship");
 
         private final String key;
         private final String fullyQualifiedName;
@@ -400,5 +430,16 @@ public final class GsrsTerms {
      */
     public static UUID codeSystemUuid(UUID namespace, String system) {
         return UuidT5Generator.get(namespace, "code system|" + system);
+    }
+
+    /**
+     * The UUID of a GSRS relationship type's concept: {@code T5(namespace, "relationship type|" + type)}.
+     *
+     * @param namespace the import's namespace
+     * @param type      the type, as GSRS names it ({@code ACTIVE MOIETY}, {@code PARENT->SALT/SOLVATE}, ...)
+     * @return the UUID
+     */
+    public static UUID relationshipTypeUuid(UUID namespace, String type) {
+        return UuidT5Generator.get(namespace, "relationship type|" + type);
     }
 }

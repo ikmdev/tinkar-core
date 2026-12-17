@@ -44,8 +44,9 @@ import java.util.stream.Stream;
 /**
  * Imports a GSRS origin ({@link GsrsOrigin}): the FDA Global Substance Registration System's
  * public data, as GSRS publishes it. The origin is checked against its manifest before anything
- * is written. Every primary definition is written as a substance; an alternative definition,
- * which defines another substance a second way, is counted and left out. See
+ * is written. Every primary definition is written as a substance, and then the relationships
+ * between them; an alternative definition, which defines another substance a second way, is
+ * counted and left out. See
  * {@link SubstanceWriter} for what each substance becomes and {@link GsrsTerms} for how identities
  * are minted.
  *
@@ -112,6 +113,7 @@ public final class GsrsImporter implements KnowledgeImporter {
                     }
                 }
             }
+            substanceWriter.relationships();
             Map<String, Long> details = new LinkedHashMap<>(substanceWriter.details());
             details.put("alternative definitions left out", alternatives);
             return ImportReport.of(name(), manifest.fileName(), writer.counts().tally().minus(before), details,

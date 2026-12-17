@@ -32,8 +32,8 @@ import java.util.UUID;
 /**
  * What the importer reads of a GSRS substance record: its UUID, whether it is a primary
  * definition or an alternative definition of another substance, its class, its UNII when it has
- * one, its names, its codes and, for a chemical, its structure. The rest of the record (moieties,
- * relationships, ...) is not read.
+ * one, its names, its codes, its relationships to other substances and, for a chemical, its
+ * structure. The rest of the record (moieties, properties, ...) is not read.
  *
  * @param uuid           the UUID GSRS gives the substance
  * @param primary        true for a primary definition; false for an alternative definition, which
@@ -43,9 +43,10 @@ import java.util.UUID;
  * @param names          the names, in record order
  * @param codes          the codes, in record order
  * @param structure      the structure, which only chemicals have
+ * @param relationships  the relationships to other substances, in record order
  */
 public record Substance(UUID uuid, boolean primary, String substanceClass, Optional<String> unii, List<Name> names,
-                        List<Code> codes, Optional<Structure> structure) {
+                        List<Code> codes, Optional<Structure> structure, List<Relationship> relationships) {
 
     /** The GSRS type of a name that is a code, such as a manufacturer's research code. */
     public static final String CODE_NAME_TYPE = "cd";
@@ -95,6 +96,49 @@ public record Substance(UUID uuid, boolean primary, String substanceClass, Optio
             }
             if (!PRIMARY_CODE_TYPE.equals(type)) {
                 return Optional.of("type " + type);
+            }
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * One of a substance's relationships to another substance, as the substance's record states it.
+     * GSRS names the type from the other substance to this one: on a record, {@code X->Y} says the
+     * related substance is the X and this substance the Y, so a salt's record states
+     * {@code PARENT->SALT/SOLVATE} to its parent. A type without an arrow, such as
+     * {@code ACTIVE MOIETY}, says what the related substance is to this one.
+     *
+     * @param uuid       the UUID GSRS gives the relationship, stable across releases
+     * @param type       the type, as GSRS names it
+     * @param related    the UUID GSRS gives the related substance
+     * @param deprecated true when GSRS marks the relationship deprecated
+     */
+    public record Relationship(UUID uuid, String type, UUID related, boolean deprecated) {
+
+        /** The type of a relationship to an alternative definition, which the importer does not write. */
+        public static final String SUB_ALTERNATE_TYPE = "SUBSTANCE->SUB_ALTERNATE";
+
+        /**
+         * Validates.
+         */
+        public Relationship {
+            Objects.requireNonNull(uuid, "uuid");
+            Objects.requireNonNull(type, "type");
+            Objects.requireNonNull(related, "related");
+        }
+
+        /**
+         * Why the relationship is not written, if it is not: a deprecated relationship, or one to
+         * an alternative definition.
+         *
+         * @return the reason, empty for a relationship written
+         */
+        public Optional<String> leftOut() {
+            if (deprecated) {
+                return Optional.of("deprecated");
+            }
+            if (SUB_ALTERNATE_TYPE.equals(type)) {
+                return Optional.of("to an alternative definition");
             }
             return Optional.empty();
         }
@@ -212,6 +256,7 @@ public record Substance(UUID uuid, boolean primary, String substanceClass, Optio
         names = List.copyOf(Objects.requireNonNull(names, "names"));
         codes = List.copyOf(Objects.requireNonNull(codes, "codes"));
         Objects.requireNonNull(structure, "structure");
+        relationships = List.copyOf(Objects.requireNonNull(relationships, "relationships"));
     }
 
     /**
@@ -220,8 +265,8 @@ public record Substance(UUID uuid, boolean primary, String substanceClass, Optio
      * @param record the record's JSON, as the dump holds it
      * @return the substance
      * @throws ImportException when the record has no UUID, definition type or class, a name has no
-     *                         text or no UUID, a code has no UUID, system or code, or a structure
-     *                         lacks a field
+     *                         text or no UUID, a code has no UUID, system or code, a structure
+     *                         lacks a field, or a relationship has no UUID, type or related substance
      */
     public static Substance of(JsonNode record) {
         String uuid = text(record, "uuid").orElseThrow(() -> new ImportException("A GSRS record has no uuid"));
@@ -263,6 +308,23 @@ public record Substance(UUID uuid, boolean primary, String substanceClass, Optio
                 throw new ImportException("GSRS record " + uuid + " has a code whose uuid is not a UUID: " + codeUuid, e);
             }
         }
+        List<Relationship> relationships = new ArrayList<>();
+        for (JsonNode relationship : record.path("relationships")) {
+            String relationshipUuid = text(relationship, "uuid").orElseThrow(() ->
+                    new ImportException("GSRS record " + uuid + " has a relationship with no uuid"));
+            String type = text(relationship, "type").orElseThrow(() ->
+                    new ImportException("GSRS record " + uuid + " has relationship " + relationshipUuid + " with no type"));
+            String related = text(relationship.path("relatedSubstance"), "refuuid").orElseThrow(() ->
+                    new ImportException("GSRS record " + uuid + " has relationship " + relationshipUuid
+                            + " with no related substance"));
+            try {
+                relationships.add(new Relationship(UUID.fromString(relationshipUuid), type, UUID.fromString(related),
+                        relationship.path("deprecated").asBoolean(false)));
+            } catch (IllegalArgumentException e) {
+                throw new ImportException("GSRS record " + uuid + " has relationship " + relationshipUuid
+                        + " whose uuid or related substance is not a UUID", e);
+            }
+        }
         JsonNode structure = record.get("structure");
         Optional<Structure> read = structure == null || !structure.isObject() ? Optional.empty()
                 : Optional.of(Structure.of(uuid, structure));
@@ -272,7 +334,7 @@ public record Substance(UUID uuid, boolean primary, String substanceClass, Optio
                 case "ALTERNATIVE" -> false;
                 default -> throw new ImportException("GSRS record " + uuid + " has definitionType " + definitionType
                         + ", neither PRIMARY nor ALTERNATIVE");
-            }, substanceClass, text(record, "approvalID"), names, codes, read);
+            }, substanceClass, text(record, "approvalID"), names, codes, read, relationships);
         } catch (IllegalArgumentException e) {
             throw new ImportException("GSRS record has a uuid that is not a UUID: " + uuid, e);
         }
