@@ -56,6 +56,12 @@ import dev.ikm.tinkar.reasoner.service.UnsupportedReasonerProcessIncremental;
 import dev.ikm.tinkar.terms.KernelConcept;
 import dev.ikm.tinkar.terms.PatternFacade;
 
+/**
+ * The reasoner service that classifies with ELK: it reads the stated definitions a view reads into
+ * a model ({@link ElkSnomedDataBuilder}), classifies them in full or incrementally, builds each
+ * concept's necessary normal form, and writes the results as inferred definitions and inferred
+ * navigation.
+ */
 public class ElkSnomedReasonerService extends ReasonerServiceBase {
 
 	private static final Logger LOG = LoggerFactory.getLogger(ElkSnomedReasonerService.class);
@@ -276,6 +282,18 @@ public class ElkSnomedReasonerService extends ReasonerServiceBase {
 		});
 	}
 
+	/**
+	 * Applies changes to the model the reasoner holds, and classifies incrementally: each concept to
+	 * delete is taken out, and each edited stated definition replaces its concept's definitions. An
+	 * edited definition that is not ubiquitous data is passed over, as a full load leaves it unread
+	 * ({@link ElkSnomedDataBuilder}).
+	 *
+	 * @param deletes         the nids of the concepts to take out of the model
+	 * @param updates         the edited stated definitions
+	 * @param progressUpdater the task the run reports to
+	 * @throws UnsupportedReasonerProcessIncremental when the incremental path does not take a
+	 *                                               change; the caller then classifies in full
+	 */
 	@Override
 	public void processIncremental(List<Long> deletes, List<SemanticEntityVersion> updates, TrackingCallable<?> progressUpdater) {
 		taxonomy = null;
@@ -292,6 +310,9 @@ public class ElkSnomedReasonerService extends ReasonerServiceBase {
 		for (SemanticEntityVersion update : updates) {
 			List<Set<Definition>> before = definitionsOf(data.getConcept(update.referencedComponentNid()));
 			Concept concept = builder.processUpdate(update);
+			if (concept == null) {
+				continue;	// not ubiquitous data: the loader left it unread, and the model is as it was
+			}
 			ontology.addConcept(concept);
 			reasoner.processUpdate(concept);
 			noteIfEdited(concept, before);

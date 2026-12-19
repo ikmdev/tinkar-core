@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.eclipse.collections.api.factory.primitive.LongLists;
@@ -54,6 +55,8 @@ import dev.ikm.tinkar.coordinate.stamp.calculator.StampCalculator;
 import dev.ikm.tinkar.coordinate.view.calculator.ViewCalculator;
 import dev.ikm.tinkar.entity.EntityService;
 import dev.ikm.tinkar.entity.SemanticEntityVersion;
+import dev.ikm.tinkar.entity.boundary.EntityBoundaries;
+import dev.ikm.tinkar.entity.boundary.Reach;
 import dev.ikm.tinkar.entity.graph.DiTreeEntity;
 import dev.ikm.tinkar.entity.graph.DiTreeText;
 import dev.ikm.tinkar.entity.graph.EntityVertex;
@@ -63,6 +66,21 @@ import dev.ikm.tinkar.reasoner.service.UnsupportedReasonerProcessIncremental;
 import dev.ikm.tinkar.terms.ConceptFacade;
 import dev.ikm.tinkar.terms.PatternFacade;
 
+/**
+ * Reads the stated definitions a view reads into the reasoner's model ({@link ElkSnomedData}): all of
+ * them for a full run ({@link #build}), and one at a time for an incremental run
+ * ({@link #processUpdate}).
+ *
+ * <p>Only a stated definition that is ubiquitous data is read (KEC, 2026-12-18;
+ * IKE-Network/ike-issues#1313). The reasoner's results are written as ubiquitous data, which every
+ * copy of the knowledge base holds, and ubiquitous data never refers to shared or local data
+ * ({@link Reach#mayReferTo}). A stated definition of narrower reach is left unread: the one that
+ * places the module of a document kept only in this knowledge base under the Local module is such a
+ * definition, as are those of a document saved in a file and of a shared document. Its concept gets
+ * no inferred form, and no shared or local definition changes a result that every copy holds. The
+ * reach is the one the commit boundary reads, that of the module the definition is written under
+ * ({@link EntityBoundaries#stampResidence}).
+ */
 public class ElkSnomedDataBuilder {
 
 	private static final Logger LOG = LoggerFactory.getLogger(ElkSnomedDataBuilder.class);
@@ -81,7 +99,18 @@ public class ElkSnomedDataBuilder {
 	private final AtomicInteger emptySufficientSetCount = new AtomicInteger();
 	/** Concepts the filter left with no definition, and so out of the reasoner concept set. */
 	private final AtomicInteger leftOutConceptCount = new AtomicInteger();
+	/** Stated definitions the last full load left unread because they are not ubiquitous data. */
+	private final AtomicInteger notUbiquitousCount = new AtomicInteger();
 
+	/**
+	 * A loader that reads under a view into a model.
+	 *
+	 * @param viewCalculator     the view the stated definitions are read under; may be null when
+	 *                           only {@link #buildConcept} is used
+	 * @param statedAxiomPattern the pattern of the stated definitions, counted for the progress of a
+	 *                           full load; may be null when only {@link #buildConcept} is used
+	 * @param data               the reasoner's model, which the definitions are read into
+	 */
 	public ElkSnomedDataBuilder(ViewCalculator viewCalculator, PatternFacade statedAxiomPattern, ElkSnomedData data) {
 		super();
 		this.viewCalculator = viewCalculator;
@@ -89,6 +118,11 @@ public class ElkSnomedDataBuilder {
 		this.data = data;
 	}
 
+	/**
+	 * Sets where a full load reports its progress, and where it learns that it was cancelled.
+	 *
+	 * @param progressUpdater the task the load runs in, or null for none
+	 */
 	public void setProgressUpdater(TrackingCallable<?> progressUpdater) {
 		this.progressUpdater = progressUpdater;
 	}
@@ -107,6 +141,14 @@ public class ElkSnomedDataBuilder {
 		return EntityService.get().countSemanticsOfPattern(statedAxiomPattern.nid());
 	}
 
+	/**
+	 * Reads into the model every stated definition the view reads, for a full run: each active one
+	 * that is ubiquitous data; then, for a concept a definition names whose own definition is
+	 * retired, the definition it last had; and last the role types' places in the concept taxonomy.
+	 *
+	 * @throws CancellationException when the progress updater was cancelled while definitions were read
+	 * @throws Exception             when a definition could not be read; the first ten are logged
+	 */
 	public void build() throws Exception {
 		final int totalCount = computeTotalCount();
 		LOG.info("Total axioms: " + totalCount);
@@ -116,6 +158,11 @@ public class ElkSnomedDataBuilder {
 		final AtomicInteger processedCount = new AtomicInteger();
 		LogicCoordinateRecord logicCoordinate = viewCalculator.logicCalculator().logicCoordinateRecord();
 		AtomicInteger ex_cnt = new AtomicInteger();
+		notUbiquitousCount.set(0);
+		// Whether each STAMP is of ubiquitous data, read once for this load: the definitions are
+		// written under few STAMPs, and the residence of a module that states no parent is
+		// remembered nowhere else, so it would be read from the store again for every definition.
+		ConcurrentHashMap<Long, Boolean> ubiquitousStamps = new ConcurrentHashMap<>();
 		viewCalculator.forEachSemanticVersionOfPatternParallel(logicCoordinate.statedAxiomsPatternNid(),
 				(semanticEntityVersion, _) -> {
 					// The parallel traversal cannot be stopped from inside, so once cancelled each
@@ -124,7 +171,10 @@ public class ElkSnomedDataBuilder {
 						return;
 					}
 					try {
-						if (semanticEntityVersion.active()) {
+						if (!isUbiquitousData(semanticEntityVersion, ubiquitousStamps)) {
+							// Not read: the results are ubiquitous data, and may not refer to its concept.
+							notUbiquitousCount.incrementAndGet();
+						} else if (semanticEntityVersion.active()) {
 							processDefinition(semanticEntityVersion);
 							data.incrementActiveConceptCount();
 						} else {
@@ -164,6 +214,8 @@ public class ElkSnomedDataBuilder {
 			progressUpdater.updateMessage(String.format("Total processed: %,d Active concepts: %,d ", processedCount.get(), data.getActiveConceptCount()));
 
 		LOG.info("Total processed: " + totalCount);
+		if (notUbiquitousCount.get() != 0)
+			LOG.info("Stated definitions left unread, not ubiquitous data: {}", notUbiquitousCount.get());
 		if (emptySufficientSetCount.get() > 10)
 			LOG.warn("Empty sufficient sets filtered out: {}", emptySufficientSetCount.get());
 		if (leftOutConceptCount.get() > 10)
@@ -214,7 +266,8 @@ public class ElkSnomedDataBuilder {
 
 	/**
 	 * The latest active version of the concept's stated definition: under the view, or, when that
-	 * version is retired, as it stood just before the version that retired it.
+	 * version is retired, as it stood just before the version that retired it. A stated definition
+	 * that is not ubiquitous data is passed over, as the full load passes over it.
 	 */
 	private Optional<SemanticEntityVersion> lastActiveDefinition(long conceptNid, long statedAxiomsPatternNid) {
 		MutableLongList semanticNids = LongLists.mutable.empty();
@@ -223,6 +276,9 @@ public class ElkSnomedDataBuilder {
 		for (long semanticNid : semanticNids.toArray()) {
 			StampCalculator calculator = viewCalculator.stampCalculator();
 			Latest<SemanticEntityVersion> latest = calculator.latest(semanticNid);
+			if (latest.isPresent() && !isUbiquitousData(latest.get())) {
+				continue;	// a shared or local definition of the concept: not read
+			}
 			while (latest.isPresent() && !latest.get().active()) {
 				calculator = calculator.stampCoordinate().toStampCoordinateRecord()
 						.withStampPositionTime(latest.get().stamp().time() - 1).stampCalculator();
@@ -277,6 +333,14 @@ public class ElkSnomedDataBuilder {
 		return def;
 	}
 
+	/**
+	 * Takes a concept out of the model, for an incremental run.
+	 *
+	 * @param nid the concept's nid
+	 * @return the concept taken out, or null when the model has no concept with that nid
+	 * @throws UnsupportedReasonerProcessIncremental when the nid is a role type's, which the
+	 *                                               incremental path does not take
+	 */
 	public Concept processDelete(long nid) {
 		if (data.getConcept(nid) != null) {
 			return data.deleteConcept(nid);
@@ -294,8 +358,22 @@ public class ElkSnomedDataBuilder {
 		return null;
 	}
 
+	/**
+	 * Replaces a concept's definitions in the model with one edited stated definition, for an
+	 * incremental run.
+	 *
+	 * @param update the stated definition as edited
+	 * @return the concept as the model now has it, or null when the definition is not ubiquitous
+	 *         data: it is left unread, as a full load leaves it, and the model stays as it was
+	 * @throws UnsupportedReasonerProcessIncremental when the incremental path does not take the update
+	 */
 	public Concept processUpdate(SemanticEntityVersion update) {
 		long nid = update.referencedComponentNid();
+		if (!isUbiquitousData(update)) {
+			LOG.info("Stated definition left unread, not ubiquitous data: concept nid={} ({}), semantic nid={}",
+					nid, PrimitiveData.text(nid), update.chronology().nid());
+			return null;
+		}
 		{
 			Concept concept = data.getConcept(nid);
 			if (concept != null) {
@@ -329,10 +407,47 @@ public class ElkSnomedDataBuilder {
 
 	}
 
+	/**
+	 * Whether a stated definition is ubiquitous data: written under a module that is a kind of
+	 * neither the Shared module nor the Local module, so that every copy of the knowledge base holds
+	 * it. A component's every version is of the reach of its first, which the commit boundary
+	 * enforces, so the version at hand answers for the definition.
+	 *
+	 * @param definition a version of the stated definition
+	 * @return whether the reasoner reads it
+	 */
+	private static boolean isUbiquitousData(SemanticEntityVersion definition) {
+		return EntityBoundaries.stampResidence(definition.stampNid()).reach() == Reach.UBIQUITOUS;
+	}
+
+	/**
+	 * {@link #isUbiquitousData(SemanticEntityVersion)}, remembering the answer for each STAMP.
+	 *
+	 * @param definition       a version of the stated definition
+	 * @param ubiquitousStamps what is known so far, by the nid of the STAMP: whether it is of ubiquitous data
+	 * @return whether the reasoner reads it
+	 */
+	private static boolean isUbiquitousData(SemanticEntityVersion definition,
+			ConcurrentHashMap<Long, Boolean> ubiquitousStamps) {
+		Boolean known = ubiquitousStamps.get(definition.stampNid());
+		if (known == null) {
+			known = isUbiquitousData(definition);
+			ubiquitousStamps.put(definition.stampNid(), known);
+		}
+		return known;
+	}
+
 	private LogicalAxiomSemantic getMeaning(EntityVertex node) {
 		return LogicalAxiomSemantic.get(node.getMeaningNid());
 	}
 
+	/**
+	 * The nid of the concept a vertex of a definition holds as a property.
+	 *
+	 * @param node    the vertex
+	 * @param concept the property's key, such as {@code KernelConcept.ROLE_OPERATOR}
+	 * @return the nid of the property's value
+	 */
 	public static long getNid(EntityVertex node, ConceptFacade concept) {
 		ConceptFacade cf = node.propertyFast(concept);
 		return cf.nid();
@@ -360,7 +475,14 @@ public class ElkSnomedDataBuilder {
 					"Role: " + DiagnosticText.component(role_operator_nid) + " not supported. ");
 	}
 
-	// This is just used to support the WriteTest ITs
+	/**
+	 * Reads one stated definition into the model, whatever its reach. This is just used to support
+	 * the WriteTest ITs, which build a concept from a definition directly; a run reads through
+	 * {@link #build} or {@link #processUpdate}.
+	 *
+	 * @param semanticEntityVersion the stated definition
+	 * @return the concept as the model now has it
+	 */
 	public Concept buildConcept(SemanticEntityVersion semanticEntityVersion) {
 		return (Concept) processDefinition(semanticEntityVersion);
 	}
