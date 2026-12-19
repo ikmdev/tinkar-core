@@ -27,6 +27,7 @@ import dev.ikm.tinkar.common.id.LongIdSet;
 import dev.ikm.tinkar.common.id.LongIds;
 import dev.ikm.tinkar.common.id.PublicId;
 import dev.ikm.tinkar.common.id.PublicIds;
+import dev.ikm.tinkar.common.id.Nid;
 import dev.ikm.tinkar.common.service.PrimitiveData;
 import dev.ikm.tinkar.common.util.time.DateTimeUtil;
 import dev.ikm.tinkar.component.location.PlanarPoint;
@@ -529,15 +530,41 @@ public class TinkarSchemaToEntityTransformer {
             Object propertyObject = transformField(property.getField(), stampEntityConsumer);
             long keyNid = bySequence(property.getPublicId()) ? nidOfSequence(property.getPublicId()) : createConceptRecord(property).nid();
             if (propertyObject instanceof EntityProxy proxy) {
-                properties.put(keyNid, EntityProxy.Concept.make(proxy.nid()));
-            } else if (propertyObject instanceof PublicId) {
-                properties.put(keyNid, EntityProxy.Concept.make((PublicId) propertyObject));
+                properties.put(keyNid, referenceOfKind(proxy.nid()));
+            } else if (propertyObject instanceof PublicId publicId) {
+                // a component the store has is referred to by the kind its nid has; one it lacks, as a concept
+                properties.put(keyNid, PrimitiveData.get().hasPublicId(publicId)
+                        ? referenceOfKind(Entity.nid(publicId)) : EntityProxy.Concept.make(publicId));
             } else {
                 properties.put(keyNid, propertyObject);
             }
         });
         storedVertex.setProperties(properties);
         return storedVertex;
+    }
+
+    /**
+     * A reference that a vertex property makes, of the kind its nid has. A property refers to a
+     * concept most often; it may also refer to a semantic, as a statement that names another
+     * statement does, or to a pattern. The schema writes every reference as a public id, so the
+     * kind is read from the nid. The format-3 codec refuses a reference whose kind is not its
+     * nid's (IKE-Network/ike-issues#1313), so a reference to a semantic read as one to a concept
+     * made its record, and with it the whole change set, fail to load.
+     *
+     * @param nid the nid of the component referred to
+     * @return a reference to a concept, a pattern, a STAMP or a semantic, as the nid says; a
+     *         reference to a concept for a nid that does not say
+     */
+    static EntityProxy referenceOfKind(long nid) {
+        if (!Nid.isValid64(nid)) {
+            return EntityProxy.Concept.make(nid);
+        }
+        return switch (Nid.patternSequence64(nid)) {
+            case Nid.CONCEPT_SEQUENCE_64 -> EntityProxy.Concept.make(nid);
+            case Nid.PATTERN_OF_PATTERNS_SEQUENCE_64 -> EntityProxy.Pattern.make(nid);
+            case Nid.STAMP_SEQUENCE_64 -> EntityProxy.Stamp.make(nid);
+            default -> EntityProxy.Semantic.make(nid);
+        };
     }
 
 
