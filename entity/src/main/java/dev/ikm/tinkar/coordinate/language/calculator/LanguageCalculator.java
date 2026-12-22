@@ -354,8 +354,12 @@ public interface LanguageCalculator {
      * {@link LanguageCoordinate#languageConceptNid()}.  If no descriptions match, the process is repeated
      * with each subsequent item in {@link LanguageCoordinate#descriptionTypePreferenceNidList()}, walking
      * through the array one by one.
-     * <p>     * For any given step, if multiple descriptions match the criteria, an ACTIVE description should have priority over
-     * an inactive one.
+     * <p>     * An ACTIVE description has priority over an inactive one. When a stamp coordinate allows retired versions,
+     * a description type whose descriptions are all retired is passed over for a later type that has an active
+     * description: a retired regular name is not returned ahead of an active fully qualified name. A retired
+     * description is returned only if no description of any of the types is active, and then it is one of the first
+     * type that has any. A retired dialect annotation keeps the acceptability it had, and is not a preference for an
+     * active description.
      * <p>     * To be returned, a description MUST match one of the description types, and the specified language.
      * <p>     * If the specified language {@link LanguageCoordinate#languageConceptNid()} is {@link KernelConcept#LANGUAGE},
      * then language will be considered to always match, ignoring the actual value of the language in the description.

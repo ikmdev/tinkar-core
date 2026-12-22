@@ -432,7 +432,9 @@ public final class Latest<V> {
                 if (contradictions != null) {
                     MutableSet<V> mutableContradictions = Sets.mutable.ofAll(contradictions);
                     for (V c : contradictions) {
-                        if (entityVersion.stamp().state() == State.ACTIVE) {
+                        // The other version's state is the one to ask: this branch is reached
+                        // only when the value itself is not active.
+                        if (c instanceof EntityVersion other && other.stamp().state() == State.ACTIVE) {
                             mutableContradictions.remove(c);
                             mutableContradictions.add(value);
                             value = c;

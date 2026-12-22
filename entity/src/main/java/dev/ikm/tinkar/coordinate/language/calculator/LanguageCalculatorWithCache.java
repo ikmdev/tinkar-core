@@ -219,10 +219,17 @@ public class LanguageCalculatorWithCache implements LanguageCalculator {
     private Latest<SemanticEntityVersion> getSpecifiedDescription(ImmutableList<SemanticEntity> descriptionList,
                                                                   LongIdList descriptionTypePriority,
                                                                   LanguageCoordinate languageCoordinate) {
-        final MutableList<SemanticEntityVersion> descriptionsForLanguageOfType = Lists.mutable.empty();
+        MutableList<SemanticEntityVersion> descriptionsForLanguageOfType = Lists.mutable.empty();
+        // The descriptions of the first type, in priority order, that has any, for a component none of whose
+        // descriptions is active.
+        MutableList<SemanticEntityVersion> retiredDescriptionsOfFirstType = Lists.mutable.empty();
         //Find all descriptions that match the language and description type - moving through the desired description types until
-        //we find at least one.
+        //we find at least one that is active. An active description is a name of the component now, and a retired
+        //one was a name once. A stamp coordinate that allows retired versions reads both, and a type whose descriptions
+        //are all retired is passed over for a later type with an active one: a retired regular name is not given
+        //ahead of an active fully qualified name.
         for (final long descTypeNid : descriptionTypePriority.toArray()) {
+            final MutableList<SemanticEntityVersion> descriptionsOfType = Lists.mutable.empty();
             for (SemanticEntity descriptionChronicle : descriptionList) {
                 final Latest<SemanticEntityVersion> latestDescription = stampCalculator.latest(descriptionChronicle);
 
@@ -238,7 +245,7 @@ public class LanguageCalculatorWithCache implements LanguageCalculator {
                             if ((languageFacade.nid() == languageCoordinate.languageConceptNid() ||
                                     languageCoordinate.languageConceptNid() == KernelConcept.LANGUAGE.nid()) // any language
                                     && descriptionTypeFacade.nid() == descTypeNid) {
-                                descriptionsForLanguageOfType.add(descriptionVersion);
+                                descriptionsOfType.add(descriptionVersion);
                             }
                         } else {
                             throw new IllegalStateException("Language object not instanceof EntityFacade: " + languageObject +
@@ -247,16 +254,33 @@ public class LanguageCalculatorWithCache implements LanguageCalculator {
                     }
                 }
             }
-            if (descriptionsForLanguageOfType.notEmpty()) {
-                //If we found at least one that matches the language and type, go on to rank by dialect
+            if (descriptionsOfType.anySatisfy(SemanticEntityVersion::active)) {
+                //If we found at least one active one that matches the language and type, go on to rank by dialect
+                descriptionsForLanguageOfType = descriptionsOfType;
                 break;
             }
+            if (retiredDescriptionsOfFirstType.isEmpty()) {
+                retiredDescriptionsOfFirstType = descriptionsOfType;
+            }
+        }
+
+        if (descriptionsForLanguageOfType.isEmpty()) {
+            // No description of any allowed type is active: the retired ones of the first type that has any.
+            descriptionsForLanguageOfType = retiredDescriptionsOfFirstType;
         }
 
         if (descriptionsForLanguageOfType.isEmpty()) {
             //Didn't find any that matched any of the allowed description types.
             return new Latest<>();
         }
+
+        // The active descriptions of the type have priority: a retired description is the answer only
+        // when no description of any allowed type is active.
+        final ImmutableList<SemanticEntityVersion> activeDescriptions =
+                descriptionsForLanguageOfType.select(SemanticEntityVersion::active).toImmutable();
+        final boolean anyActive = activeDescriptions.notEmpty();
+        final ImmutableList<SemanticEntityVersion> candidates =
+                anyActive ? activeDescriptions : descriptionsForLanguageOfType.toImmutable();
 
         // handle dialect...
         final Latest<SemanticEntityVersion> preferredForDialect = new Latest<>(SemanticEntityVersion.class);
@@ -267,9 +291,15 @@ public class LanguageCalculatorWithCache implements LanguageCalculator {
                     stampCalculator.latest(dialectPatternNid).ifPresent(versionObject -> {
                         if (versionObject instanceof PatternEntityVersion patternEntityVersion) {
                             int acceptabilityIndex = patternEntityVersion.indexForPurpose(KernelConcept.DESCRIPTION_ACCEPTABILITY);
-                            for (SemanticEntityVersion description : descriptionsForLanguageOfType) {
+                            for (SemanticEntityVersion description : candidates) {
                                 stampCalculator.forEachSemanticVersionForComponentOfPattern(description.nid(), dialectPatternNid,
                                         (semanticEntityVersion, entityVersion, patternVersion) -> {
+                                            // A retired member of a dialect pattern keeps the acceptability it
+                                            // had. It is not a preference for an active description: SNOMED CT
+                                            // retires the member when another description becomes preferred.
+                                            if (anyActive && !semanticEntityVersion.active()) {
+                                                return;
+                                            }
                                             if (semanticEntityVersion.fieldValues().get(acceptabilityIndex) instanceof EntityFacade accceptabilityFacade) {
                                                 if (accceptabilityFacade.nid() == KernelConcept.PREFERRED.nid()) {
                                                     preferredForDialect.addLatest(description);
@@ -285,7 +315,7 @@ public class LanguageCalculatorWithCache implements LanguageCalculator {
 
         //If none matched the dialect rank list, just ignore the dialect, and keep all that matched the type and language.
         if (!preferredForDialect.isPresent()) {
-            descriptionsForLanguageOfType.forEach((description) -> {
+            candidates.forEach((description) -> {
                 preferredForDialect.addLatest(description);
             });
         }
