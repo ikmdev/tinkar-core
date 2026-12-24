@@ -534,7 +534,7 @@ public class Transaction implements Comparable<Transaction> {
         if (entity.nid() == 0) {
             throw new IllegalStateException("Entity nid cannot = 0: " + entity);
         }
-        componentsInTransaction.add(entity.nid());
+        added(entity.nid());
     }
 
     /**
@@ -549,7 +549,69 @@ public class Transaction implements Comparable<Transaction> {
         if (entityNid == 0) {
             throw new IllegalStateException("Entity nid cannot = 0. ");
         }
-        componentsInTransaction.add(entityNid);
+        added(entityNid);
+    }
+
+    /** Takes the component, and tells the listener the adding thread's work is heard by, if any. */
+    private void added(long entityNid) {
+        boolean first = componentsInTransaction.add(entityNid);
+        if (ADDITIONS.isBound()) {
+            ADDITIONS.get().added(this, entityNid, first);
+        }
+    }
+
+    /**
+     * Hears each component a piece of work adds to a transaction (IKE-Network/ike-issues#1501):
+     * what a caller needs to take back exactly what that work wrote, and nothing another thread
+     * wrote at the same time.
+     */
+    @FunctionalInterface
+    public interface AdditionListener {
+        /**
+         * A component was added to a transaction by the work being heard.
+         *
+         * @param transaction  the transaction
+         * @param componentNid the component: a concept, semantic or pattern, or a stamp
+         * @param first        whether the transaction did not hold the component before. It is
+         *                     {@code false} when the work writes again a component whose
+         *                     uncommitted version the transaction already held, so that version
+         *                     was pending before the work began or the work has written it twice.
+         */
+        void added(Transaction transaction, long componentNid, boolean first);
+    }
+
+    /** The listener the work running on this thread is heard by. */
+    private static final ScopedValue<AdditionListener> ADDITIONS = ScopedValue.newInstance();
+
+    /**
+     * Runs work and tells a listener each component the work adds to a transaction
+     * ({@link #addComponent}), on the thread that adds it. Only the calling thread is heard: work
+     * that goes on elsewhere carries the listener there with {@link #heardWith}.
+     *
+     * @param listener hears the additions; it may be called from more than one thread
+     * @param work     the work
+     * @param <T>      what the work answers
+     * @return what the work answers
+     */
+    public static <T> T hearingAdditions(AdditionListener listener, java.util.function.Supplier<T> work) {
+        return ScopedValue.where(ADDITIONS, listener).call(work::get);
+    }
+
+    /**
+     * Wraps work that another thread will run for the calling thread, such as a write handed to
+     * the JavaFX application thread, so the additions it makes there are heard by the listener
+     * the calling thread's work is heard by. With no listener the work is returned as it is.
+     *
+     * @param work the work the other thread runs
+     * @param <T>  what the work answers
+     * @return the work, heard as the calling thread's own
+     */
+    public static <T> java.util.function.Supplier<T> heardWith(java.util.function.Supplier<T> work) {
+        if (!ADDITIONS.isBound()) {
+            return work;
+        }
+        AdditionListener listener = ADDITIONS.get();
+        return () -> ScopedValue.where(ADDITIONS, listener).call(work::get);
     }
 
     public long commitTime() {
