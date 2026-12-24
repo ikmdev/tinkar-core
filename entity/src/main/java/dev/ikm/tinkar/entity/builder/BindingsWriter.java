@@ -419,13 +419,16 @@ public final class BindingsWriter {
         return concept.publicId().idString();
     }
 
+    /**
+     * Plain text as a Javadoc comment shows it: javadoc reads a comment as HTML, so the
+     * characters HTML gives a meaning become entities, and the text cannot close the comment.
+     */
     private static String escapeJavadoc(String text) {
-        return text.replace("*/", "*&#47;");
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("*/", "*&#47;");
     }
 
     private static String javadocText(Declaration declaration) {
-        String text = declaration.definition().orElse(declaration.birthFqn());
-        return text.replace("*/", "*&#47;");
+        return escapeJavadoc(declaration.definition().orElse(declaration.birthFqn()));
     }
 
     private static String escapeJava(String text) {

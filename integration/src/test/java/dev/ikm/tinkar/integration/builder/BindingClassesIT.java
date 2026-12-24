@@ -130,6 +130,21 @@ class BindingClassesIT {
     }
 
     @Test
+    @DisplayName("A definition with HTML's own characters, or a comment's end, is written as plain text")
+    void definitionsAreEscapedForJavadoc() throws Exception {
+        KnowledgeSet set = KnowledgeSet.of("3c8f1a2e-6b4d-5e7f-8a9b-0c1d2e3f4a59");
+        ActiveStamp birth = Stamp.active(PrimitiveData.INCEPTION_EPOCH, KernelConcept.USER,
+                set.conceptRef("Test module (Test)"), KernelConcept.DEVELOPMENT_PATH);
+        set.concept("Operator (Test)").at(birth).definition("ECL's \"<<\" & \">\" name it, as <b> or */ would.");
+
+        String source = Files.readString(
+                BindingsWriter.writeAll(set, "test.binding.escaped", "Test", outputDir).getFirst());
+
+        assertTrue(source.contains(
+                "     * ECL's \"&lt;&lt;\" &amp; \"&gt;\" name it, as &lt;b&gt; or *&#47; would.\n"), source);
+    }
+
+    @Test
     @DisplayName("A declared stamp turns back into the builder stamp it was generated from")
     void declaredStampRoundTrips() {
         ConceptFacade module = EntityProxy.Concept.make("Test module (Test)",
